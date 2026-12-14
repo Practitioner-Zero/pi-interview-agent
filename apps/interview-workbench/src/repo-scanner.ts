@@ -194,6 +194,7 @@ function scanGitHistory(repoRoot: string, maxCommits: number): {
 		"log",
 		`-n`,
 		String(maxCommits),
+		"--no-renames",
 		"--date=short",
 		"--pretty=format:@@@COMMIT@@@%H|%h|%an|%ad|%s",
 		"--numstat",
