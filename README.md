@@ -14,7 +14,7 @@
 
 > 基于 MIT 开源协议项目 **[badlogic/pi-mono](https://github.com/badlogic/pi-mono)**（`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`、`@earendil-works/pi-schema`、`@earendil-works/pi-coding-agent`）深度价值化二开的 **源码级技术面试模拟拷打工作台（React 19 + TypeScript Web 控制台 + 交互式 CLI + 原生 Pi 扩展）**。
 
-告别脱离代码的泛化八股文问答——**Pi Geek Interviewer** 直接对候选人本地代码仓库进行 **TypeScript Compiler AST 静态控制流解析** 与 **`git log --numstat` 提交历史演进挖掘**，结合真实目标岗位 **JD 8 维工程能力模型**，针对你自己写下的每一处高复杂度分支、并发 `await` 挂起点、错误处理边界发起**精确到文件路径与行号（`file:Lstart-Lend`）的多轮连环追问**，并通过 Node 24 原生 `node:sqlite` 将暴露出的技术盲区持久化沉淀至本地复盘库。
+告别脱离代码的泛化八股文问答——**Pi Geek Interviewer** 直接对候选人本地代码仓库进行 **轻量静态结构解析（注释/字符串掩码 + 括号配对 + 控制流信号统计，非完整 TypeScript Compiler AST）** 与 **`git log --numstat` 提交历史演进挖掘**，结合真实目标岗位 **JD 8 维工程能力模型**，针对你自己写下的每一处高复杂度分支、并发 `await` 挂起点、错误处理边界发起**精确到文件路径与行号（`file:Lstart-Lend`）的多轮连环追问**，并通过 Node 24 原生 `node:sqlite` 将暴露出的技术盲区持久化沉淀至本地复盘库。
 
 ---
 
@@ -99,6 +99,8 @@ export INTERVIEW_MODEL="gpt-4o"
 ---
 
 ## 开源协议与上游致谢 (License & Upstream Attribution)
+
+> **历史说明**：本仓库首个提交为 `badlogic/pi-mono@246f36a` 的快照基线，第二个提交为二开内容。为避免 OAuth 令牌无 `workflow` 权限被拒，快照中**未包含**上游 `.github/workflows/`；完整上游历史请查看 `upstream` 远程。
 
 本项目基于 **[badlogic/pi-mono](https://github.com/badlogic/pi-mono)**（`upstream` 远程分支）进行二次开发，同样采用 **MIT License** 开源。
 完整保留原项目版权声明 `Copyright (c) 2026 Earendil Inc.`（详见根目录 [LICENSE](LICENSE)）。
