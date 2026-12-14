@@ -152,7 +152,7 @@ describe("Pi Geek Interviewer Workbench", () => {
 		const htmlRes = await fetch(`${activeServer.url}/`);
 		expect(htmlRes.status).toBe(200);
 		const htmlText = await htmlRes.text();
-		expect(htmlText).toContain("Pi Geek Interviewer");
+		expect(htmlText).toContain("CodeGrill");
 
 		const createRes = await fetch(`${activeServer.url}/api/sessions`, {
 			method: "POST",

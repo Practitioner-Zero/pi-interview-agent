@@ -355,6 +355,7 @@ export async function startWorkbenchServer(options: {
 					store.close();
 					resolveClose();
 				});
+				server.closeAllConnections();
 			}),
 	};
 }
