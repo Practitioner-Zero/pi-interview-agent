@@ -1,0 +1,23 @@
+{
+	"extends": "../../tsconfig.json",
+	"compilerOptions": {
+		"noEmit": true,
+		"module": "NodeNext",
+		"moduleResolution": "NodeNext",
+		"lib": ["ES2024", "DOM", "DOM.Iterable"],
+		"jsx": "react-jsx",
+		"paths": {
+			"@earendil-works/pi-telemetry": ["../../packages/telemetry/src/index.ts"],
+			"@earendil-works/pi-schema": ["../../packages/schema/src/index.ts"],
+			"@earendil-works/pi-schema/formats": ["../../packages/schema/src/formats/index.ts"],
+			"@earendil-works/pi-ai": ["../../packages/ai/src/index.ts"],
+			"@earendil-works/pi-ai/api/*": ["../../packages/ai/src/api/*.ts"],
+			"@earendil-works/pi-ai/*": ["../../packages/ai/src/*.ts", "../../packages/ai/src/providers/*.ts"],
+			"@earendil-works/pi-agent-core": ["../../packages/agent/src/index.ts"],
+			"@earendil-works/pi-coding-agent": ["../../packages/coding-agent/src/index.ts"],
+			"@earendil-works/pi-tui": ["../../packages/tui/src/index.ts"],
+			"typebox": ["../../node_modules/typebox"]
+		}
+	},
+	"include": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.ts", "test/**/*.ts"]
+}
