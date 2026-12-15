@@ -64,6 +64,34 @@ export interface CodeAstSignals {
 	readonly externalCalls: readonly string[];
 }
 
+export interface CallGraphRef {
+	readonly filePath: string;
+	readonly symbolName: string;
+	readonly line: number;
+}
+
+export interface CallGraphEdge {
+	readonly callerFile: string;
+	readonly callerSymbol: string;
+	readonly callerLine: number;
+	readonly calleeFile: string;
+	readonly calleeSymbol: string;
+	readonly isCrossFile: boolean;
+}
+
+export interface CallGraphSummary {
+	readonly totalSymbols: number;
+	readonly totalEdges: number;
+	readonly crossFileEdges: number;
+	readonly topHubs: readonly {
+		readonly filePath: string;
+		readonly symbolName: string;
+		readonly fanIn: number;
+		readonly fanOut: number;
+	}[];
+	readonly sampleCrossFileEdges: readonly CallGraphEdge[];
+}
+
 export interface CodeHotspot {
 	readonly id: string;
 	readonly filePath: string;
@@ -74,6 +102,10 @@ export interface CodeHotspot {
 	readonly lineCount: number;
 	readonly complexityScore: number;
 	readonly churnCommits: number;
+	readonly fanIn: number;
+	readonly fanOut: number;
+	readonly callers: readonly CallGraphRef[];
+	readonly callees: readonly CallGraphRef[];
 	readonly hotspotRankScore: number;
 	readonly riskTags: readonly RiskTag[];
 	readonly astSignals: CodeAstSignals;
@@ -101,11 +133,13 @@ export interface RepoScanReport {
 	readonly repoPath: string;
 	readonly repoName: string;
 	readonly scannedAt: string;
+	readonly parserEngine: "ts7-native-ast" | "lexical-fallback";
 	readonly totalFiles: number;
 	readonly totalLines: number;
 	readonly languageBreakdown: readonly LanguageStat[];
 	readonly architectureModules: readonly ArchitectureModule[];
 	readonly hotspots: readonly CodeHotspot[];
+	readonly callGraph: CallGraphSummary;
 	readonly gitHistory: GitHistorySummary;
 }
 
@@ -277,6 +311,22 @@ export interface InterviewSessionSummary {
 	readonly answeredCount: number;
 	readonly createdAt: string;
 	readonly updatedAt: string;
+}
+
+export interface HarnessTelemetrySnapshot {
+	readonly totalSpans: number;
+	readonly sessionsStarted: number;
+	readonly roundsEvaluated: number;
+	readonly toolCallsBlocked: number;
+	readonly secretsRedacted: number;
+	readonly finishTurnEnforcements: number;
+	readonly avgRoundDurationMs: number;
+	readonly recentSpans: readonly {
+		readonly name: string;
+		readonly durationMs: number;
+		readonly status: "ok" | "error";
+		readonly attributes: Record<string, string | number | boolean | readonly string[] | readonly number[] | readonly boolean[] | undefined>;
+	}[];
 }
 
 export interface InterviewSessionDetail extends InterviewSessionSummary {

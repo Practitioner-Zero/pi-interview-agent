@@ -179,6 +179,11 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 								<span className="hero-stat-item">
 									<strong>{props.scanReport.hotspots.length}</strong> 处高危热点
 								</span>
+								{props.scanReport.callGraph && (
+									<span className="hero-stat-item">
+										<strong>{props.scanReport.callGraph.crossFileEdges}</strong> 条跨文件调用边
+									</span>
+								)}
 								<span className="hero-stat-item mono">
 									<strong>
 										{props.scanReport.gitHistory.headBranch}@{props.scanReport.gitHistory.headCommit}
@@ -326,6 +331,7 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 											</div>
 											<div className="mono" style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 3 }}>
 												{spot.filePath}:L{spot.startLine}–L{spot.endLine}
+												{(spot.fanIn > 0 || spot.fanOut > 0) && ` · fan-in ${spot.fanIn} / fan-out ${spot.fanOut}`}
 											</div>
 										</button>
 									))}

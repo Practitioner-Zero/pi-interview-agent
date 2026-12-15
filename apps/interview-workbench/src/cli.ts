@@ -7,6 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { buildWebBundle } from "../scripts/build-web.ts";
 import { BlindSpotStore } from "./blindspot-store.ts";
+import { formatBenchmarkMarkdown, runInterviewBenchmark } from "./eval-benchmark.ts";
 import { InterviewGrillerService } from "./griller-agent.ts";
 import { alignJdWithRepo, BUILTIN_JD_PRESETS } from "./jd-aligner.ts";
 import { scanRepository } from "./repo-scanner.ts";
@@ -73,6 +74,7 @@ function printHelp(): void {
   align [repoPath] [--jd <text|file>] 解析真实岗位 JD 并对齐仓库源码证据链与被狙击软肋
   grill [repoPath] [--jd <text|file>] 启动终端交互式「源码行级追问拷打循环」（自动持久化盲区）
   blindspots [--status open|all]     查看 SQLite 本地盲区持久化复盘库与艾宾浩斯复习统计
+  eval [repoPath] [--out eval.md]    运行 5 项 Benchmark/Eval 评测套件（AST/CallGraph、三档区分度、Harness 防护）
   export [--out retro.md]            导出 Markdown 盲区复盘报告
   serve [--port 4310]                编译并启动 React + TS Web 控制台与流式 API 服务
 
@@ -269,6 +271,24 @@ async function main(): Promise<void> {
 			}
 		} finally {
 			store.close();
+		}
+		return;
+	}
+
+	if (command === "eval") {
+		printBanner();
+		const target = argv[1] && !argv[1].startsWith("--") ? resolve(argv[1]) : appDir;
+		const outFile = parseFlag(argv, "--out");
+		const report = await runInterviewBenchmark({ targetRepo: target });
+		const md = formatBenchmarkMarkdown(report);
+		console.log(`\n${md}`);
+		if (outFile) {
+			const absOut = resolve(outFile);
+			writeFileSync(absOut, md, "utf8");
+			console.log(`${ANSI.green}评测报告已写入: ${absOut}${ANSI.reset}`);
+		}
+		if (report.passedCases < report.totalCases) {
+			process.exitCode = 1;
 		}
 		return;
 	}

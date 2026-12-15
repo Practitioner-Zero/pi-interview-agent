@@ -4,8 +4,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
+import { analyzeRepositoryAstAndCallGraph, type RepoAstAnalysis } from "./ast-callgraph.ts";
 import type {
 	ArchitectureModule,
+	CallGraphRef,
+	CallGraphSummary,
 	CodeAstSignals,
 	CodeHotspot,
 	FileChurnStat,
@@ -615,6 +618,10 @@ function extractTsHotspotsAndExports(
 			lineCount,
 			complexityScore,
 			churnCommits,
+			fanIn: 0,
+			fanOut: 0,
+			callers: [],
+			callees: [],
 			hotspotRankScore,
 			riskTags,
 			astSignals: signals,
@@ -740,6 +747,10 @@ function extractFallbackHotspots(
 					lineCount,
 					complexityScore,
 					churnCommits,
+					fanIn: 0,
+					fanOut: 0,
+					callers: [],
+					callees: [],
 					hotspotRankScore: Math.round(complexityScore * (1 + Math.log2(churnCommits + 1) * 0.35) * 10) / 10,
 					riskTags,
 					astSignals: signals,
@@ -792,6 +803,22 @@ export function scanRepository(targetPath: string, options: ScanOptions = {}): R
 
 	const { summary: gitHistory, churnByFile } = scanGitHistory(repoRoot, maxGitCommits);
 	const files = collectSourceFiles(repoRoot, scanRoot, maxFiles);
+
+	const tsFilesForAst = files
+		.filter((f) => TS_PARSEABLE_EXTENSIONS.has(f.ext))
+		.map((f) => ({ absPath: f.absPath, relPath: f.relPath }));
+
+	let astAnalysis: RepoAstAnalysis | null = null;
+	let parserEngine: "ts7-native-ast" | "lexical-fallback" = "lexical-fallback";
+	if (tsFilesForAst.length > 0) {
+		try {
+			astAnalysis = analyzeRepositoryAstAndCallGraph(repoRoot, tsFilesForAst);
+			parserEngine = astAnalysis.parserEngine;
+		} catch {
+			astAnalysis = null;
+			parserEngine = "lexical-fallback";
+		}
+	}
 
 	const langAccumulator = new Map<string, { files: number; lines: number; bytes: number }>();
 	const moduleAccumulator = new Map<
@@ -848,7 +875,75 @@ export function scanRepository(targetPath: string, options: ScanOptions = {}): R
 		}
 
 		const churn = churnByFile.get(file.relPath);
-		if (TS_PARSEABLE_EXTENSIONS.has(file.ext)) {
+		const astFile = astAnalysis?.files.get(file.relPath);
+		if (astFile && astAnalysis) {
+			for (const exp of astFile.exports) {
+				if (modEntry.keyExports.size < 10) modEntry.keyExports.add(exp);
+			}
+			const churnCommits = churn?.commits ?? 0;
+			for (const sym of astFile.symbols) {
+				if (sym.lineCount < 10) continue;
+				const complexityScore =
+					1 +
+					sym.signals.branchCount * 2 +
+					sym.signals.awaitCount * 3 +
+					sym.signals.loopCount * 2 +
+					sym.signals.tryCatchCount * 2 +
+					sym.signals.callbackDepth * 2 +
+					sym.signals.collectionAllocations * 2 +
+					Math.min(12, Math.floor(sym.lineCount / 14));
+				if (complexityScore < 8) continue;
+
+				const key = `${sym.filePath}::${sym.symbolName}`;
+				const callers: readonly CallGraphRef[] = (astAnalysis.callersByKey.get(key) ?? []).slice(0, 8);
+				const callees: readonly CallGraphRef[] = (astAnalysis.calleesByKey.get(key) ?? []).slice(0, 8);
+				const fanIn = astAnalysis.callersByKey.get(key)?.length ?? 0;
+				const fanOut = astAnalysis.calleesByKey.get(key)?.length ?? 0;
+
+				const riskTags = classifyRiskTags(sym.signals, churnCommits, file.relPath);
+				const churnMultiplier = 1 + Math.log2(churnCommits + 1) * 0.35;
+				const fanInMultiplier = 1 + Math.log2(fanIn + 1) * 0.25;
+				const testPenalty = file.relPath.includes("/test/") || file.relPath.includes(".test.") ? 0.45 : 1;
+				const hotspotRankScore = Math.round(complexityScore * churnMultiplier * fanInMultiplier * testPenalty * 10) / 10;
+				const id = createHash("sha1")
+					.update(`${file.relPath}:${sym.symbolName}:${sym.startLine}`)
+					.digest("hex")
+					.slice(0, 12);
+
+				const angles = buildGrillAngles(sym.symbolName, file.relPath, sym.signals, riskTags, churnCommits);
+				if (fanIn >= 2 || fanOut >= 3) {
+					const callerHint = callers
+						.slice(0, 2)
+						.map((c) => `${c.filePath}:L${c.line}(${c.symbolName})`)
+						.join("、");
+					angles.unshift(
+						`跨文件调用链影响面：AST 调用图显示 ${sym.symbolName} 拥有 ${fanIn} 个上游调用方${callerHint ? `（如 ${callerHint}）` : ""}与 ${fanOut} 个下游依赖，若内部协议变更或阻塞超时，如何防止级联故障？`,
+					);
+				}
+
+				allHotspots.push({
+					id,
+					filePath: file.relPath,
+					symbolName: sym.symbolName,
+					symbolKind: sym.symbolKind,
+					startLine: sym.startLine,
+					endLine: sym.endLine,
+					lineCount: sym.lineCount,
+					complexityScore,
+					churnCommits,
+					fanIn,
+					fanOut,
+					callers,
+					callees,
+					hotspotRankScore,
+					riskTags,
+					astSignals: sym.signals,
+					lastCommit: churn?.lastCommit,
+					snippet: formatNumberedSnippet(lines, sym.startLine, sym.endLine),
+					grillAngles: angles,
+				});
+			}
+		} else if (TS_PARSEABLE_EXTENSIONS.has(file.ext)) {
 			const parsed = extractTsHotspotsAndExports(file.relPath, content, lines, churn);
 			allHotspots.push(...parsed.hotspots);
 			for (const exp of parsed.exports) {
@@ -887,15 +982,25 @@ export function scanRepository(targetPath: string, options: ScanOptions = {}): R
 		.sort((a, b) => b.lineCount - a.lineCount)
 		.slice(0, 16);
 
+	const callGraph: CallGraphSummary = astAnalysis?.callGraph ?? {
+		totalSymbols: allHotspots.length,
+		totalEdges: 0,
+		crossFileEdges: 0,
+		topHubs: [],
+		sampleCrossFileEdges: [],
+	};
+
 	return {
 		repoPath: repoRoot,
 		repoName: basename(repoRoot),
 		scannedAt: new Date().toISOString(),
+		parserEngine,
 		totalFiles: files.length,
 		totalLines,
 		languageBreakdown,
 		architectureModules,
 		hotspots: selectedHotspots,
+		callGraph,
 		gitHistory,
 	};
 }

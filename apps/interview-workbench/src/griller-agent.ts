@@ -1,6 +1,16 @@
 // Line-level source grilling Agent built directly on @earendil-works/pi-agent-core, @earendil-works/pi-ai, and @earendil-works/pi-schema.
 
-import { Agent, type AgentEvent, type AgentTool, type StreamFn } from "@earendil-works/pi-agent-core";
+import {
+	Agent,
+	type AfterToolCallContext,
+	type AfterToolCallResult,
+	type AgentEvent,
+	type AgentMessage,
+	type AgentTool,
+	type BeforeToolCallContext,
+	type BeforeToolCallResult,
+	type StreamFn,
+} from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
 	contentText,
@@ -14,6 +24,7 @@ import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generati
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { BlindSpotStore } from "./blindspot-store.ts";
+import { InterviewHarnessTelemetry, isSensitiveFilePath, redactSecretsInText } from "./harness-telemetry.ts";
 import { alignJdWithRepo } from "./jd-aligner.ts";
 import { readFileGitLog, readRepoLineWindow, scanRepository, searchSymbolReferences } from "./repo-scanner.ts";
 import type {
@@ -25,6 +36,7 @@ import type {
 	EngineMode,
 	GrillStage,
 	GrillTarget,
+	HarnessTelemetrySnapshot,
 	InterviewRoundRecord,
 	InterviewSessionDetail,
 	JdAlignmentReport,
@@ -385,11 +397,73 @@ export class InterviewGrillerService {
 	private readonly store: BlindSpotStore;
 	private llmSettings: RuntimeLlmSettings;
 	private readonly maxRoundsPerSession: number;
+	public readonly telemetry: InterviewHarnessTelemetry;
 
 	constructor(store: BlindSpotStore, options: { maxRoundsPerSession?: number } = {}) {
 		this.store = store;
 		this.llmSettings = detectDefaultLlmSettings();
 		this.maxRoundsPerSession = options.maxRoundsPerSession ?? 6;
+		this.telemetry = new InterviewHarnessTelemetry();
+	}
+
+	getTelemetrySnapshot(): HarnessTelemetrySnapshot {
+		return this.telemetry.getSnapshot();
+	}
+
+	/** Creates reusable pi-agent-core Harness hooks: beforeToolCall trust/budget guard, afterToolCall secret redactor, and context pruning. */
+	createHarnessHooks(options: { maxToolCallsPerRun?: number } = {}): {
+		beforeToolCall: (context: BeforeToolCallContext) => Promise<BeforeToolCallResult | undefined>;
+		afterToolCall: (context: AfterToolCallContext) => Promise<AfterToolCallResult | undefined>;
+		transformContext: (messages: AgentMessage[]) => Promise<AgentMessage[]>;
+	} {
+		const maxCalls = options.maxToolCallsPerRun ?? 8;
+		let callCount = 0;
+
+		const beforeToolCall = async (context: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> => {
+			callCount += 1;
+			if (callCount > maxCalls) {
+				this.telemetry.recordToolBlocked("tool_budget_exceeded");
+				return {
+					block: true,
+					reason: `Harness beforeToolCall guard: exceeded per-run tool budget (${maxCalls})`,
+				};
+			}
+			const argsObj =
+				context.args && typeof context.args === "object" ? (context.args as Record<string, unknown>) : undefined;
+			const filePathArg = typeof argsObj?.filePath === "string" ? argsObj.filePath : undefined;
+			if (filePathArg && isSensitiveFilePath(filePathArg)) {
+				this.telemetry.recordToolBlocked("sensitive_file_path");
+				return {
+					block: true,
+					reason: `Harness beforeToolCall guard blocked sensitive credential path: ${filePathArg}`,
+				};
+			}
+			return undefined;
+		};
+
+		const afterToolCall = async (context: AfterToolCallContext): Promise<AfterToolCallResult | undefined> => {
+			let totalRedactions = 0;
+			const sanitizedContent = context.result.content.map((block) => {
+				if (block.type !== "text") return block;
+				const { redactedText, redactionCount } = redactSecretsInText(block.text);
+				totalRedactions += redactionCount;
+				return redactionCount > 0 ? { ...block, text: redactedText } : block;
+			});
+			if (totalRedactions > 0) {
+				this.telemetry.recordSecretsRedacted(context.toolCall.name, totalRedactions);
+				return { content: sanitizedContent };
+			}
+			return undefined;
+		};
+
+		const transformContext = async (messages: AgentMessage[]): Promise<AgentMessage[]> => {
+			if (messages.length <= 18) return messages;
+			const leadingSystem = messages[0]?.role === "system" ? [messages[0]] : [];
+			const recentTail = messages.slice(-16);
+			return [...leadingSystem, ...recentTail];
+		};
+
+		return { beforeToolCall, afterToolCall, transformContext };
 	}
 
 	getRuntimeConfig(): LlmRuntimeConfig {
@@ -422,57 +496,71 @@ export class InterviewGrillerService {
 		precomputedAlignment?: JdAlignmentReport;
 		onProgress?: (event: GrillStreamProgressEvent) => void;
 	}): Promise<InterviewSessionDetail> {
-		params.onProgress?.({ kind: "status", text: "正在深度扫描仓库 AST 与 Git 演进热点..." });
-		const scan = params.precomputedScan ?? scanRepository(params.repoPath);
-		if (scan.hotspots.length === 0) {
-			throw new Error(`未在目录 ${scan.repoPath} 中检测到足够复杂度的源码热点可供拷打。`);
-		}
-
-		params.onProgress?.({ kind: "status", text: "正在对齐岗位 JD 能力模型与源码证据锚点..." });
-		const alignment = params.precomputedAlignment ?? alignJdWithRepo(params.jdText, scan);
-		const firstTarget = alignment.grillTargets[0];
-		if (!firstTarget) {
-			throw new Error(`未能从仓库生成拷打靶点，请检查仓库中是否包含有效源码文件。`);
-		}
-
 		const cfg = this.getRuntimeConfig();
-		const sessionId = this.store.createSession({
-			repoPath: scan.repoPath,
-			repoName: scan.repoName,
-			jdTitle: alignment.roleTitle,
-			jdRaw: params.jdText,
-			alignmentScore: alignment.overallScore,
-			mode: cfg.mode,
-			modelLabel: cfg.mode === "pi-ai-llm" ? `${cfg.provider}:${cfg.modelId}` : "pi-ast-griller-v1 (Zero-Key AST Engine)",
-			scan,
-			alignment,
-		});
+		return this.telemetry.startSpan(
+			"interview.session.start",
+			{ "repo.name": params.repoPath.split(/[\\/]/).pop() ?? "repo", "engine.mode": cfg.mode },
+			async (span) => {
+				params.onProgress?.({ kind: "status", text: "正在运行 TypeScript 7 AST、跨文件调用图与 Git 热点扫描..." });
+				const scan = params.precomputedScan ?? scanRepository(params.repoPath);
+				if (scan.hotspots.length === 0) {
+					throw new Error(`未在目录 ${scan.repoPath} 中检测到足够复杂度的源码热点可供拷打。`);
+				}
 
-		const generated = await this.runQuestionGenerationAgent({
-			repoPath: scan.repoPath,
-			roleTitle: alignment.roleTitle,
-			target: firstTarget,
-			stage: "probe",
-			previousRound: null,
-			onProgress: params.onProgress,
-		});
+				params.onProgress?.({ kind: "status", text: "正在对齐岗位 JD 能力模型与源码证据锚点..." });
+				const alignment = params.precomputedAlignment ?? alignJdWithRepo(params.jdText, scan);
+				const firstTarget = alignment.grillTargets[0];
+				if (!firstTarget) {
+					throw new Error(`未能从仓库生成拷打靶点，请检查仓库中是否包含有效源码文件。`);
+				}
 
-		this.store.createRound({
-			sessionId,
-			roundIndex: 1,
-			targetIndex: 0,
-			stage: "probe",
-			filePath: firstTarget.hotspot.filePath,
-			symbolName: firstTarget.hotspot.symbolName,
-			startLine: firstTarget.hotspot.startLine,
-			endLine: firstTarget.hotspot.endLine,
-			codeSnippet: generated.verifiedSnippet || firstTarget.hotspot.snippet,
-			question: generated.question,
-			intent: generated.intent,
-			toolTraces: generated.toolTraces,
-		});
+				span.setAttributes({
+					"ast.parser": scan.parserEngine,
+					"callgraph.cross_file_edges": scan.callGraph.crossFileEdges,
+					"jd.alignment_score": alignment.overallScore,
+				});
+				this.telemetry.recordSessionStarted(cfg.mode);
 
-		return this.store.getSessionDetail(sessionId)!;
+				const sessionId = this.store.createSession({
+					repoPath: scan.repoPath,
+					repoName: scan.repoName,
+					jdTitle: alignment.roleTitle,
+					jdRaw: params.jdText,
+					alignmentScore: alignment.overallScore,
+					mode: cfg.mode,
+					modelLabel:
+						cfg.mode === "pi-ai-llm" ? `${cfg.provider}:${cfg.modelId}` : "pi-ast-griller-v1 (Zero-Key AST Engine)",
+					scan,
+					alignment,
+				});
+
+				const generated = await this.runQuestionGenerationAgent({
+					repoPath: scan.repoPath,
+					roleTitle: alignment.roleTitle,
+					target: firstTarget,
+					stage: "probe",
+					previousRound: null,
+					onProgress: params.onProgress,
+				});
+
+				this.store.createRound({
+					sessionId,
+					roundIndex: 1,
+					targetIndex: 0,
+					stage: "probe",
+					filePath: firstTarget.hotspot.filePath,
+					symbolName: firstTarget.hotspot.symbolName,
+					startLine: firstTarget.hotspot.startLine,
+					endLine: firstTarget.hotspot.endLine,
+					codeSnippet: generated.verifiedSnippet || firstTarget.hotspot.snippet,
+					question: generated.question,
+					intent: generated.intent,
+					toolTraces: generated.toolTraces,
+				});
+
+				return this.store.getSessionDetail(sessionId)!;
+			},
+		);
 	}
 
 	async submitAnswer(params: {
@@ -490,14 +578,33 @@ export class InterviewGrillerService {
 
 		const targets = session.alignment.grillTargets;
 		const currentTarget = targets[activeRound.targetIndex] ?? targets[0]!;
+		const cfg = this.getRuntimeConfig();
+		const roundStarted = Date.now();
 
-		const evalOutcome = await this.runAnswerEvaluationAgent({
-			session,
-			round: activeRound,
-			target: currentTarget,
-			answer: params.answer,
-			onProgress: params.onProgress,
-		});
+		const evalOutcome = await this.telemetry.startSpan(
+			"interview.round.evaluate",
+			{
+				"round.index": activeRound.roundIndex,
+				"round.stage": activeRound.stage,
+				"engine.mode": cfg.mode,
+			},
+			async (span) => {
+				const outcome = await this.runAnswerEvaluationAgent({
+					session,
+					round: activeRound,
+					target: currentTarget,
+					answer: params.answer,
+					onProgress: params.onProgress,
+				});
+				span.setAttributes({
+					"eval.score": outcome.score,
+					"eval.blindspot_persisted": outcome.createdBlindSpot !== null,
+					"harness.tool_calls": outcome.toolTraces.length,
+				});
+				this.telemetry.recordRoundEvaluated(activeRound.stage, cfg.mode, Date.now() - roundStarted);
+				return outcome;
+			},
+		);
 
 		// Decide state-machine transition: escalate on same hotspot vs advance to next hotspot vs complete.
 		let followUpAction: "escalate_same_hotspot" | "advance_next_hotspot" | "completed";
@@ -574,6 +681,7 @@ export class InterviewGrillerService {
 	private createRepoInspectionTools(
 		repoPath: string,
 		traceCollector: AgentToolTrace[],
+		hotspotForCallGraph: CodeHotspot,
 		extraTools: readonly AgentTool<any>[] = [],
 	): AgentTool<any>[] {
 		const readLinesTool: AgentTool<any> = {
@@ -652,7 +760,39 @@ export class InterviewGrillerService {
 			},
 		};
 
-		return [readLinesTool, gitLogTool, findRefsTool, ...extraTools];
+		const callGraphTool: AgentTool<any> = {
+			name: "inspect_call_graph",
+			label: "Inspect AST Cross-File Call Graph",
+			description: "Inspect upstream callers (fan-in) and downstream callees (fan-out) from the repository AST Call Graph.",
+			parameters: obj({
+				symbolName: str({ description: "Target symbol name" }),
+			}),
+			execute: async (toolCallId, args) => {
+				const started = Date.now();
+				const callersText =
+					hotspotForCallGraph.callers.length > 0
+						? hotspotForCallGraph.callers.map((c) => `${c.filePath}:L${c.line} (${c.symbolName})`).join(", ")
+						: "none resolved";
+				const calleesText =
+					hotspotForCallGraph.callees.length > 0
+						? hotspotForCallGraph.callees.map((c) => `${c.filePath}:L${c.line} (${c.symbolName})`).join(", ")
+						: "none resolved";
+				const summary = `Symbol ${args.symbolName} | fanIn=${hotspotForCallGraph.fanIn}, fanOut=${hotspotForCallGraph.fanOut}\nCallers: ${callersText}\nCallees: ${calleesText}`;
+				traceCollector.push({
+					toolCallId,
+					toolName: "inspect_call_graph",
+					argsSummary: `${args.symbolName} (in=${hotspotForCallGraph.fanIn}, out=${hotspotForCallGraph.fanOut})`,
+					outputPreview: summary.replace(/\n/g, " | ").slice(0, 140),
+					durationMs: Date.now() - started,
+				});
+				return {
+					content: [{ type: "text", text: summary }],
+					details: { fanIn: hotspotForCallGraph.fanIn, fanOut: hotspotForCallGraph.fanOut },
+				};
+			},
+		};
+
+		return [readLinesTool, gitLogTool, findRefsTool, callGraphTool, ...extraTools];
 	}
 
 	private bindProgressListener(agent: Agent, onProgress?: (event: GrillStreamProgressEvent) => void): () => void {
@@ -724,6 +864,12 @@ export class InterviewGrillerService {
 							name: "find_symbol_references",
 							arguments: { symbolName: h.symbolName },
 						},
+						{
+							type: "toolCall",
+							id: "call_graph",
+							name: "inspect_call_graph",
+							arguments: { symbolName: h.symbolName },
+						},
 					],
 					api: "faux",
 					provider: "pi-ast-griller",
@@ -761,11 +907,12 @@ export class InterviewGrillerService {
 		};
 
 		const useLiveLlm = this.llmSettings.mode === "pi-ai-llm" && this.llmSettings.apiKey.length > 0;
-		const tools = this.createRepoInspectionTools(params.repoPath, toolTraces);
+		const tools = this.createRepoInspectionTools(params.repoPath, toolTraces, h);
+		const hooks = this.createHarnessHooks({ maxToolCallsPerRun: 8 });
 
 		const systemPrompt = [
 			`你是一位以严苛、精准著称的极客架构师面试官，正在面试「${params.roleTitle}」候选人。`,
-			`绝对禁止出脱离代码的八股文泛化题！你必须先调用 read_repo_lines 与 inspect_file_git_log 核查候选人真实代码行，再输出 JSON：`,
+			`绝对禁止出脱离代码的八股文泛化题！你必须先调用 read_repo_lines、inspect_file_git_log 与 inspect_call_graph 核查候选人真实代码行及跨文件调用链，再输出 JSON：`,
 			`{"question": "锚定具体文件路径、行号与变量/函数名的犀利追问（中文）", "intent": "考察意图（一句话）"}`,
 		].join("\n");
 
@@ -777,6 +924,9 @@ export class InterviewGrillerService {
 			},
 			streamFn: useLiveLlm ? createProviderStreamFn(this.llmSettings) : deterministicStreamFn,
 			toolExecution: "sequential",
+			beforeToolCall: hooks.beforeToolCall,
+			afterToolCall: hooks.afterToolCall,
+			transformContext: hooks.transformContext,
 		});
 
 		const unsub = this.bindProgressListener(agent, params.onProgress);
@@ -951,7 +1101,9 @@ export class InterviewGrillerService {
 		};
 
 		const useLiveLlm = this.llmSettings.mode === "pi-ai-llm" && this.llmSettings.apiKey.length > 0;
-		const tools = this.createRepoInspectionTools(params.session.repoPath, toolTraces, [persistBlindSpotTool]);
+		const tools = this.createRepoInspectionTools(params.session.repoPath, toolTraces, h, [persistBlindSpotTool]);
+		const hooks = this.createHarnessHooks({ maxToolCallsPerRun: 8 });
+		let finishTurnRetried = false;
 
 		const evalSystemPrompt = [
 			`你是严苛但公正的源码级技术面试官。请对照候选人仓库源码（必要时调用 read_repo_lines 核实）评估候选人回答。`,
@@ -968,6 +1120,26 @@ export class InterviewGrillerService {
 			},
 			streamFn: useLiveLlm ? createProviderStreamFn(this.llmSettings) : deterministicEvalStreamFn,
 			toolExecution: "sequential",
+			beforeToolCall: hooks.beforeToolCall,
+			afterToolCall: hooks.afterToolCall,
+			transformContext: hooks.transformContext,
+			finishTurn: (turn) => {
+				if (!useLiveLlm || finishTurnRetried || persistedSpot !== null) return;
+				const text = contentText(turn.message.content);
+				const parsedTurn = parseJsonPayload<{ score?: number }>(text);
+				if (typeof parsedTurn?.score === "number" && parsedTurn.score < 76) {
+					finishTurnRetried = true;
+					this.telemetry.recordFinishTurnEnforced(params.round.stage);
+					agent.followUp({
+						role: "user",
+						content:
+							"Harness 校验提示：你给出的评分低于 76 分但尚未调用 persist_blind_spot 工具。请立即调用 persist_blind_spot 归档盲区，再输出最终 JSON。",
+						timestamp: Date.now(),
+					});
+					return { action: "continue" };
+				}
+				return undefined;
+			},
 		});
 
 		const unsub = this.bindProgressListener(agent, params.onProgress);

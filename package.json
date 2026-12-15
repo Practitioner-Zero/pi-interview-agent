@@ -60,6 +60,7 @@
 		"interview:build": "node --import ./apps/interview-workbench/src/source-resolver.ts ./apps/interview-workbench/scripts/build-web.ts",
 		"interview:check": "tsc --noEmit -p apps/interview-workbench/tsconfig.json",
 		"interview:test": "node ./node_modules/vitest/dist/cli.js --run --config apps/interview-workbench/vitest.config.ts",
+		"interview:eval": "node --import ./apps/interview-workbench/src/source-resolver.ts ./apps/interview-workbench/src/cli.ts eval",
 		"prepare": "husky"
 	},
 	"devDependencies": {

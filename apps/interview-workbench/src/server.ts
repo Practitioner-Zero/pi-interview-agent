@@ -125,6 +125,13 @@ export async function startWorkbenchServer(options: {
 				return;
 			}
 
+			if (req.method === "GET" && pathname === "/api/telemetry") {
+				sendJson(res, 200, {
+					telemetry: griller.getTelemetrySnapshot(),
+				});
+				return;
+			}
+
 			if (req.method === "GET" && pathname === "/api/config") {
 				sendJson(res, 200, { config: griller.getRuntimeConfig() });
 				return;

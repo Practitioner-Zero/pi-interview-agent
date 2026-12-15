@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildWebBundle } from "../scripts/build-web.ts";
 import { BlindSpotStore } from "../src/blindspot-store.ts";
+import { runInterviewBenchmark } from "../src/eval-benchmark.ts";
 import { InterviewGrillerService } from "../src/griller-agent.ts";
 import { alignJdWithRepo, BUILTIN_JD_PRESETS } from "../src/jd-aligner.ts";
 import { readRepoLineWindow, scanRepository } from "../src/repo-scanner.ts";
@@ -31,6 +32,9 @@ describe("Pi Geek Interviewer Workbench", () => {
 			maxHotspots: 10,
 		});
 
+		expect(report.parserEngine).toBe("ts7-native-ast");
+		expect(report.callGraph.totalSymbols).toBeGreaterThan(5);
+		expect(report.callGraph.crossFileEdges).toBeGreaterThan(0);
 		expect(report.totalFiles).toBeGreaterThan(2);
 		expect(report.totalLines).toBeGreaterThan(200);
 		expect(report.gitHistory.isGitRepo).toBe(true);
@@ -178,5 +182,20 @@ describe("Pi Geek Interviewer Workbench", () => {
 		const vaultRes = await fetch(`${activeServer.url}/api/blindspots`);
 		const vault = (await vaultRes.json()) as { blindSpots: unknown[] };
 		expect(vault.blindSpots.length).toBeGreaterThanOrEqual(1);
+
+		const telRes = await fetch(`${activeServer.url}/api/telemetry`);
+		expect(telRes.status).toBe(200);
+		const tel = (await telRes.json()) as { telemetry: { totalSpans: number; roundsEvaluated: number } };
+		expect(tel.telemetry.totalSpans).toBeGreaterThanOrEqual(2);
+		expect(tel.telemetry.roundsEvaluated).toBeGreaterThanOrEqual(1);
+	});
+
+	it("passes all 5 Benchmark/Eval cases (AST CallGraph, 3-tier grading separation, Harness guards & telemetry)", async () => {
+		const bench = await runInterviewBenchmark({ targetRepo: appRoot, forceOffline: true });
+		expect(bench.passedCases).toBe(bench.totalCases);
+		expect(bench.passRate).toBe(100);
+		expect(bench.scoreSeparation).toBeGreaterThanOrEqual(25);
+		expect(bench.telemetry.toolCallsBlocked).toBeGreaterThanOrEqual(1);
+		expect(bench.telemetry.secretsRedacted).toBeGreaterThanOrEqual(2);
 	});
 });

@@ -14,7 +14,7 @@
 
 > 基于 MIT 开源协议项目 **[badlogic/pi-mono](https://github.com/badlogic/pi-mono)**（`@earendil-works/pi-agent-core`、`@earendil-works/pi-ai`、`@earendil-works/pi-schema`、`@earendil-works/pi-coding-agent`）深度价值化二开的 **源码级技术面试模拟拷打工作台（React 19 + TypeScript Web 控制台 + 交互式 CLI + 原生 Pi 扩展）**。
 
-告别脱离代码的泛化八股文问答——**Pi Geek Interviewer** 直接对候选人本地代码仓库进行 **轻量静态结构解析（注释/字符串掩码 + 括号配对 + 控制流信号统计，非完整 TypeScript Compiler AST）** 与 **`git log --numstat` 提交历史演进挖掘**，结合真实目标岗位 **JD 8 维工程能力模型**，针对你自己写下的每一处高复杂度分支、并发 `await` 挂起点、错误处理边界发起**精确到文件路径与行号（`file:Lstart-Lend`）的多轮连环追问**，并通过 Node 24 原生 `node:sqlite` 将暴露出的技术盲区持久化沉淀至本地复盘库。
+告别脱离代码的泛化八股文问答——**Pi Geek Interviewer (CodeGrill)** 直接对候选人本地代码仓库进行 **TypeScript 7 原生编译器 AST 与跨文件调用图（Call Graph）分析** 与 **`git log --numstat` 提交历史演进挖掘**，结合真实目标岗位 **JD 8 维工程能力模型**，针对你自己写下的每一处高复杂度分支、并发 `await` 挂起点、错误处理边界发起**精确到文件路径与行号（`file:Lstart-Lend`）的多轮连环追问**，并通过 Node 24 原生 `node:sqlite` 将暴露出的技术盲区持久化沉淀至本地复盘库。
 
 ---
 
@@ -77,10 +77,11 @@ npm run interview -- grill ./packages/agent --jd ai-agent-infra-p7
 npm run interview -- blindspots
 npm run interview -- export --out retro.md
 
-# 7. 运行类型检查、Web 构建与自动化测试套件
+# 7. 运行类型检查、Web 构建、自动化测试与 5 项 Benchmark/Eval 评测套件
 npm run interview:check
 npm run interview:build
 npm run interview:test
+npm run interview:eval
 ```
 
 ### 配置在线大模型（可选）
