@@ -569,9 +569,58 @@ body {
 
 .command-row {
 	display: grid;
-	grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) auto;
+	grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) auto;
 	gap: 12px;
 	align-items: end;
+}
+
+.folder-picker-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 5px 6px 5px 11px;
+	min-height: 40px;
+	border-radius: var(--radius-sm);
+	background: var(--bg-input);
+	border: 1px solid var(--border-subtle);
+	transition: border-color 140ms ease;
+}
+
+.folder-picker-bar:hover {
+	border-color: var(--border-strong);
+}
+
+.folder-picker-info {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	min-width: 0;
+	flex: 1;
+}
+
+.folder-picker-icon {
+	color: var(--accent);
+	flex-shrink: 0;
+}
+
+.folder-picker-name {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--text-primary);
+	line-height: 1.25;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.folder-picker-path {
+	font-size: 11px;
+	color: var(--text-muted);
+	line-height: 1.25;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .repo-pills {

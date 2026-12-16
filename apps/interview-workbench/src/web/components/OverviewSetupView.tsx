@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import type { CodeHotspot, JdAlignmentReport, JdPreset, RepoScanReport } from "../../types.ts";
+import { pickLocalDirectory } from "../api.ts";
 import { CodeStage } from "./CodeStage.tsx";
+import { IconFolderOpen } from "./Icons.tsx";
 import { ScoreRing } from "./RadarScoreRing.tsx";
 
 interface OverviewSetupViewProps {
@@ -26,6 +28,23 @@ interface OverviewSetupViewProps {
 
 export function OverviewSetupView(props: OverviewSetupViewProps) {
 	const [showCustomJd, setShowCustomJd] = useState(false);
+	const [isPickingDir, setIsPickingDir] = useState(false);
+
+	const repoFolderName = props.repoPath.trim()
+		? (props.repoPath.trim().split(/[\\/]/).filter(Boolean).pop() ?? props.repoPath)
+		: "未选择本地代码仓库";
+
+	async function handleBrowseFolder(): Promise<void> {
+		setIsPickingDir(true);
+		try {
+			const result = await pickLocalDirectory(props.repoPath || undefined);
+			if (!result.canceled && result.path) {
+				props.onChangeRepoPath(result.path);
+			}
+		} finally {
+			setIsPickingDir(false);
+		}
+	}
 
 	return (
 		<div>
@@ -33,16 +52,26 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 			<section className="surface command-bar" aria-label="目标项目与岗位配置">
 				<div className="command-row">
 					<div className="field">
-						<label className="field-label" htmlFor="studio-repo-input">
-							目标代码仓库
-						</label>
-						<input
-							id="studio-repo-input"
-							className="input mono"
-							placeholder="输入本地 Git 仓库路径，例如 D:\projects\my-app"
-							value={props.repoPath}
-							onChange={(e) => props.onChangeRepoPath(e.target.value)}
-						/>
+						<span className="field-label">目标代码仓库</span>
+						<div className="folder-picker-bar">
+							<div className="folder-picker-info" title={props.repoPath || "点击右侧选择本地代码仓库文件夹"}>
+								<IconFolderOpen size={16} className="folder-picker-icon" />
+								<div style={{ minWidth: 0 }}>
+									<div className="folder-picker-name">{repoFolderName}</div>
+									<div className="folder-picker-path mono">
+										{props.repoPath || "请选择本机任意 Git 项目文件夹"}
+									</div>
+								</div>
+							</div>
+							<button
+								type="button"
+								className="btn btn-sm"
+								disabled={isPickingDir}
+								onClick={() => void handleBrowseFolder()}
+							>
+								{isPickingDir ? "等待选择..." : "选择文件夹"}
+							</button>
+						</div>
 					</div>
 
 					<div className="field">

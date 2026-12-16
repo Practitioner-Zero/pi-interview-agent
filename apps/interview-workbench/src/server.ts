@@ -1,5 +1,6 @@
 // HTTP REST + SSE API server and React Web Console host for Pi Geek Interviewer.
 
+import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, extname, join, resolve } from "node:path";
@@ -63,6 +64,78 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 
 function writeSseEvent(res: ServerResponse, event: string, data: unknown): void {
 	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function openNativeFolderDialog(initialDir?: string): Promise<{ canceled: boolean; path?: string }> {
+	return new Promise((resolveDialog, rejectDialog) => {
+		const startPath = initialDir && existsSync(initialDir) ? resolve(initialDir) : repoRootDir;
+
+		if (process.platform === "win32") {
+			const escaped = startPath.replace(/'/g, "''");
+			const script = [
+				"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+				"Add-Type -AssemblyName System.Windows.Forms",
+				"$owner = New-Object System.Windows.Forms.Form",
+				"$owner.TopMost = $true",
+				"$dlg = New-Object System.Windows.Forms.FolderBrowserDialog",
+				"$dlg.Description = '选择本地代码仓库文件夹'",
+				"$dlg.UseDescriptionForTitle = $true",
+				"$dlg.ShowNewFolderButton = $false",
+				`$dlg.SelectedPath = '${escaped}'`,
+				"if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {",
+				"  [Console]::Write($dlg.SelectedPath)",
+				"}",
+				"$owner.Dispose()",
+			].join("; ");
+
+			execFile(
+				"powershell.exe",
+				["-NoProfile", "-Sta", "-Command", script],
+				{ encoding: "utf8", timeout: 120_000 },
+				(err, stdout) => {
+					if (err) {
+						rejectDialog(new Error(`无法打开系统文件夹选择器: ${err.message}`));
+						return;
+					}
+					const picked = stdout.trim();
+					if (!picked) resolveDialog({ canceled: true });
+					else resolveDialog({ canceled: false, path: picked });
+				},
+			);
+			return;
+		}
+
+		if (process.platform === "darwin") {
+			execFile(
+				"osascript",
+				["-e", 'POSIX path of (choose folder with prompt "选择本地代码仓库文件夹")'],
+				{ encoding: "utf8", timeout: 120_000 },
+				(err, stdout) => {
+					if (err) {
+						resolveDialog({ canceled: true });
+						return;
+					}
+					const picked = stdout.trim().replace(/\/+$/, "");
+					resolveDialog(picked ? { canceled: false, path: picked } : { canceled: true });
+				},
+			);
+			return;
+		}
+
+		execFile(
+			"zenity",
+			["--file-selection", "--directory", "--title=选择本地代码仓库文件夹", `--filename=${startPath}/`],
+			{ encoding: "utf8", timeout: 120_000 },
+			(err, stdout) => {
+				if (err) {
+					resolveDialog({ canceled: true });
+					return;
+				}
+				const picked = stdout.trim();
+				resolveDialog(picked ? { canceled: false, path: picked } : { canceled: true });
+			},
+		);
+	});
 }
 
 function discoverSiblingRepos(): { name: string; path: string }[] {
@@ -210,6 +283,13 @@ export async function startWorkbenchServer(options: {
 						error: err instanceof Error ? err.message : String(err),
 					});
 				}
+				return;
+			}
+
+			if (req.method === "POST" && pathname === "/api/pick-directory") {
+				const body = await readJsonBody<{ initialDir?: string }>(req);
+				const result = await openNativeFolderDialog(body.initialDir);
+				sendJson(res, 200, result);
 				return;
 			}
 

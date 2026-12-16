@@ -227,6 +227,13 @@ export function runEvalBenchmarkApi(params: {
 	});
 }
 
+export function pickLocalDirectory(initialDir?: string): Promise<{ canceled: boolean; path?: string }> {
+	return requestJson<{ canceled: boolean; path?: string }>("/api/pick-directory", {
+		method: "POST",
+		body: JSON.stringify({ initialDir }),
+	});
+}
+
 export function testLlmConnectivity(payload: {
 	provider: "openai-compatible" | "anthropic" | "google";
 	baseUrl: string;
