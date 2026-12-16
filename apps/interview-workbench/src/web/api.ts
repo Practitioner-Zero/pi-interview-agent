@@ -4,6 +4,7 @@ import type {
 	BlindSpotAnalytics,
 	BlindSpotRecord,
 	BlindSpotSeverity,
+	HarnessTelemetrySnapshot,
 	InterviewSessionDetail,
 	InterviewSessionSummary,
 	JdAlignmentReport,
@@ -12,6 +13,29 @@ import type {
 	MasteryStatus,
 	RepoScanReport,
 } from "../types.ts";
+
+export interface BenchmarkEvalCase {
+	readonly id: string;
+	readonly name: string;
+	readonly passed: boolean;
+	readonly durationMs: number;
+	readonly detail: string;
+	readonly score?: number;
+}
+
+export interface BenchmarkEvalReport {
+	readonly executedAt: string;
+	readonly engineMode: "ast-deterministic" | "pi-ai-llm";
+	readonly modelLabel: string;
+	readonly targetRepo: string;
+	readonly totalCases: number;
+	readonly passedCases: number;
+	readonly passRate: number;
+	readonly scoreSeparation: number;
+	readonly totalDurationMs: number;
+	readonly cases: readonly BenchmarkEvalCase[];
+	readonly telemetry: HarnessTelemetrySnapshot;
+}
 
 export interface PresetsResponse {
 	readonly defaultRepoPath: string;
@@ -181,4 +205,39 @@ export function removeBlindSpot(id: string): Promise<{ deleted: boolean; analyti
 	return requestJson<{ deleted: boolean; analytics: BlindSpotAnalytics }>(`/api/blindspots/${id}`, {
 		method: "DELETE",
 	});
+}
+
+export function deleteSession(id: string): Promise<{ deleted: boolean }> {
+	return requestJson<{ deleted: boolean }>(`/api/sessions/${id}`, {
+		method: "DELETE",
+	});
+}
+
+export function fetchTelemetry(): Promise<{ telemetry: HarnessTelemetrySnapshot }> {
+	return requestJson<{ telemetry: HarnessTelemetrySnapshot }>("/api/telemetry");
+}
+
+export function runEvalBenchmarkApi(params: {
+	repoPath?: string;
+	forceOffline?: boolean;
+} = {}): Promise<{ report: BenchmarkEvalReport }> {
+	return requestJson<{ report: BenchmarkEvalReport }>("/api/eval", {
+		method: "POST",
+		body: JSON.stringify(params),
+	});
+}
+
+export function testLlmConnectivity(payload: {
+	provider: "openai-compatible" | "anthropic" | "google";
+	baseUrl: string;
+	modelId: string;
+	apiKey?: string;
+}): Promise<{ ok: boolean; latencyMs: number; availableModels?: readonly string[]; error?: string }> {
+	return requestJson<{ ok: boolean; latencyMs: number; availableModels?: readonly string[]; error?: string }>(
+		"/api/config/test",
+		{
+			method: "POST",
+			body: JSON.stringify(payload),
+		},
+	);
 }

@@ -1,4 +1,4 @@
-// CodeGrill Studio Shell — orchestrates Project Audit, 1v1 Interview Room, Blind-Spot Vault, and Engine Drawer.
+// CodeGrill v2 Studio Shell — Sidebar navigation, Light/Dark theme, 4 closed-loop views, and Engine Drawer.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
@@ -6,6 +6,7 @@ import type {
 	BlindSpotRecord,
 	BlindSpotSeverity,
 	CodeHotspot,
+	HarnessTelemetrySnapshot,
 	InterviewRoundRecord,
 	InterviewSessionDetail,
 	InterviewSessionSummary,
@@ -16,25 +17,50 @@ import type {
 	RepoScanReport,
 } from "../types.ts";
 import {
+	type BenchmarkEvalReport,
 	createGrillSession,
 	fetchBlindSpots,
 	fetchPresets,
 	fetchSessionDetail,
 	fetchSessions,
+	fetchTelemetry,
 	patchBlindSpot,
 	removeBlindSpot,
+	runEvalBenchmarkApi,
 	runJdAlignment,
 	submitAnswerStream,
 	updateLlmConfig,
 } from "./api.ts";
 import { BlindSpotVaultView } from "./components/BlindSpotVaultView.tsx";
 import { EngineDrawer } from "./components/EngineDrawer.tsx";
+import {
+	IconActivity,
+	IconMoon,
+	IconScan,
+	IconSliders,
+	IconSun,
+	IconTerminal,
+	IconVault,
+} from "./components/Icons.tsx";
 import { InterviewRoomView } from "./components/InterviewRoomView.tsx";
 import { OverviewSetupView } from "./components/OverviewSetupView.tsx";
+import { TelemetryEvalView } from "./components/TelemetryEvalView.tsx";
 
-type ActiveTab = "align" | "cockpit" | "vault";
+type ActiveTab = "align" | "cockpit" | "vault" | "telemetry";
+type ThemeMode = "light" | "dark";
+
+function readInitialTheme(): ThemeMode {
+	try {
+		const saved = localStorage.getItem("codegrill-theme");
+		if (saved === "dark" || saved === "light") return saved;
+	} catch {
+		// Ignore storage access errors.
+	}
+	return "light";
+}
 
 export function App() {
+	const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
 	const [activeTab, setActiveTab] = useState<ActiveTab>("align");
 	const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -72,6 +98,20 @@ export function App() {
 	const [notesDraft, setNotesDraft] = useState("");
 	const [isSavingReview, setIsSavingReview] = useState(false);
 
+	// Telemetry & Benchmark Eval state
+	const [telemetry, setTelemetry] = useState<HarnessTelemetrySnapshot | null>(null);
+	const [evalReport, setEvalReport] = useState<BenchmarkEvalReport | null>(null);
+	const [isRunningEval, setIsRunningEval] = useState(false);
+
+	useEffect(() => {
+		document.documentElement.setAttribute("data-theme", theme);
+		try {
+			localStorage.setItem("codegrill-theme", theme);
+		} catch {
+			// Ignore storage errors.
+		}
+	}, [theme]);
+
 	const refreshVault = useCallback(async () => {
 		try {
 			const data = await fetchBlindSpots({
@@ -100,6 +140,15 @@ export function App() {
 		}
 	}, []);
 
+	const refreshTelemetry = useCallback(async () => {
+		try {
+			const res = await fetchTelemetry();
+			setTelemetry(res.telemetry);
+		} catch {
+			// Ignore background telemetry fetch errors.
+		}
+	}, []);
+
 	useEffect(() => {
 		(async () => {
 			try {
@@ -124,11 +173,12 @@ export function App() {
 						detail.session.alignment.grillTargets[0]?.hotspot.id ?? detail.session.scan.hotspots[0]?.id ?? null,
 					);
 				}
+				await refreshTelemetry();
 			} catch (err) {
 				setErrorMsg(err instanceof Error ? err.message : String(err));
 			}
 		})();
-	}, []);
+	}, [refreshTelemetry]);
 
 	useEffect(() => {
 		void refreshVault();
@@ -181,6 +231,7 @@ export function App() {
 			setInspectedHotspotId(created.session.scan.hotspots[0]?.id ?? null);
 			setActiveTab("cockpit");
 			await refreshSessions();
+			await refreshTelemetry();
 		} catch (err) {
 			setErrorMsg(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -203,7 +254,7 @@ export function App() {
 		if (!activeSession || !pendingRound || !answerInput.trim()) return;
 		setErrorMsg(null);
 		setIsSubmittingAnswer(true);
-		setLiveAgentLogs(["正在通过 Pi-Agent 核查目标源码行与上下文..."]);
+		setLiveAgentLogs(["正在通过 Pi-Agent 核查源码行与跨文件调用链..."]);
 		setLastCapturedSpot(null);
 		try {
 			const outcome = await submitAnswerStream({
@@ -222,6 +273,7 @@ export function App() {
 			}
 			await refreshSessions();
 			await refreshVault();
+			await refreshTelemetry();
 		} catch (err) {
 			setErrorMsg(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -269,57 +321,113 @@ export function App() {
 		setRuntimeConfig(res.config);
 	}
 
+	async function handleRunBenchmark(forceOffline: boolean): Promise<void> {
+		setErrorMsg(null);
+		setIsRunningEval(true);
+		try {
+			const res = await runEvalBenchmarkApi({ forceOffline });
+			setEvalReport(res.report);
+			await refreshTelemetry();
+		} catch (err) {
+			setErrorMsg(err instanceof Error ? err.message : String(err));
+		} finally {
+			setIsRunningEval(false);
+		}
+	}
+
 	const openCount = analytics ? analytics.openCount + analytics.reviewingCount : 0;
 
 	return (
-		<div className="app-shell">
-			<header className="studio-nav">
-				<div className="studio-nav-inner">
-					<div className="brand-lockup">
-						<span className="brand-mark" aria-hidden="true">
-							&gt;_
-						</span>
-						<span className="brand-name">CodeGrill</span>
-						<span className="brand-tag">源码级模拟面试室</span>
-					</div>
-
-					<nav className="nav-segmented" aria-label="主导航">
-						<button
-							type="button"
-							className={`nav-pill ${activeTab === "align" ? "active" : ""}`}
-							onClick={() => setActiveTab("align")}
-						>
-							项目体检
-						</button>
-						<button
-							type="button"
-							className={`nav-pill ${activeTab === "cockpit" ? "active" : ""}`}
-							onClick={() => setActiveTab("cockpit")}
-						>
-							模拟面试室
-						</button>
-						<button
-							type="button"
-							className={`nav-pill ${activeTab === "vault" ? "active" : ""}`}
-							onClick={() => setActiveTab("vault")}
-						>
-							<span>盲区复盘库</span>
-							{openCount > 0 && <span className="nav-counter tabular">{openCount}</span>}
-						</button>
-					</nav>
-
-					<div className="nav-right">
-						<button type="button" className="engine-trigger" onClick={() => setEngineDrawerOpen(true)}>
-							<span className={`live-dot ${runtimeConfig?.mode === "pi-ai-llm" ? "" : "offline"}`} />
-							<span>
-								{runtimeConfig?.mode === "pi-ai-llm" ? runtimeConfig.modelId : "离线引擎 · 配置模型"}
-							</span>
-						</button>
+		<div className="app-layout">
+			{/* Left Slim Product Sidebar */}
+			<aside className="sidebar" aria-label="主导航栏">
+				<div className="sidebar-brand">
+					<span className="brand-mark" aria-hidden="true">
+						&gt;_
+					</span>
+					<div>
+						<div className="brand-name">CodeGrill</div>
+						<div className="brand-sub">源码级模拟面试官</div>
 					</div>
 				</div>
-			</header>
 
-			<main className="studio-main">
+				<nav className="sidebar-nav">
+					<button
+						type="button"
+						className={`sidebar-item ${activeTab === "align" ? "active" : ""}`}
+						onClick={() => setActiveTab("align")}
+					>
+						<span className="sidebar-item-left">
+							<IconScan />
+							<span>项目体检</span>
+						</span>
+					</button>
+
+					<button
+						type="button"
+						className={`sidebar-item ${activeTab === "cockpit" ? "active" : ""}`}
+						onClick={() => setActiveTab("cockpit")}
+					>
+						<span className="sidebar-item-left">
+							<IconTerminal />
+							<span>模拟面试室</span>
+						</span>
+					</button>
+
+					<button
+						type="button"
+						className={`sidebar-item ${activeTab === "vault" ? "active" : ""}`}
+						onClick={() => setActiveTab("vault")}
+					>
+						<span className="sidebar-item-left">
+							<IconVault />
+							<span>盲区复盘库</span>
+						</span>
+						{openCount > 0 && <span className="nav-counter tabular">{openCount}</span>}
+					</button>
+
+					<button
+						type="button"
+						className={`sidebar-item ${activeTab === "telemetry" ? "active" : ""}`}
+						onClick={() => {
+							setActiveTab("telemetry");
+							void refreshTelemetry();
+						}}
+					>
+						<span className="sidebar-item-left">
+							<IconActivity />
+							<span>遥测与评测</span>
+						</span>
+					</button>
+				</nav>
+
+				<div className="sidebar-footer">
+					<button type="button" className="engine-card-btn" onClick={() => setEngineDrawerOpen(true)}>
+						<div className="engine-status-row">
+							<span>
+								<span className={`live-dot ${runtimeConfig?.mode === "pi-ai-llm" ? "" : "offline"}`} />
+								{runtimeConfig?.mode === "pi-ai-llm" ? "在线模型已就绪" : "离线零 Key 模式"}
+							</span>
+							<IconSliders size={14} />
+						</div>
+						<div className="mono section-sub" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+							{runtimeConfig?.mode === "pi-ai-llm" ? runtimeConfig.modelId : "点击配置 DeepSeek / LLM"}
+						</div>
+					</button>
+
+					<button
+						type="button"
+						className="theme-toggle-btn"
+						onClick={() => setTheme((prev) => (prev === "light" ? "dark" : "light"))}
+					>
+						<span>{theme === "light" ? "切换暗色模式" : "切换浅色模式"}</span>
+						{theme === "light" ? <IconMoon /> : <IconSun />}
+					</button>
+				</div>
+			</aside>
+
+			{/* Main Content Stage */}
+			<main className="studio-content">
 				{errorMsg && (
 					<div className="alert-bar" role="alert">
 						<span>{errorMsg}</span>
@@ -330,75 +438,92 @@ export function App() {
 				)}
 
 				{activeTab === "align" && (
-					<OverviewSetupView
-						repoPath={repoPath}
-						repoSuggestions={repoSuggestions}
-						jdPresets={jdPresets}
-						selectedPresetId={selectedPresetId}
-						jdText={jdText}
-						isScanning={isScanning}
-						isStartingSession={isStartingSession}
-						scanReport={scanReport}
-						alignmentReport={alignmentReport}
-						inspectedHotspot={inspectedHotspot}
-						onChangeRepoPath={setRepoPath}
-						onSelectPreset={(preset) => {
-							setSelectedPresetId(preset.id);
-							setJdText(preset.jdText);
-						}}
-						onChangeJdText={(text) => {
-							setSelectedPresetId("custom");
-							setJdText(text);
-						}}
-						onSelectHotspot={setInspectedHotspotId}
-						onRunAlignment={() => void handleRunAlignment()}
-						onStartInterview={() => void handleStartInterview()}
-					/>
+					<div className="view-enter">
+						<OverviewSetupView
+							repoPath={repoPath}
+							repoSuggestions={repoSuggestions}
+							jdPresets={jdPresets}
+							selectedPresetId={selectedPresetId}
+							jdText={jdText}
+							isScanning={isScanning}
+							isStartingSession={isStartingSession}
+							scanReport={scanReport}
+							alignmentReport={alignmentReport}
+							inspectedHotspot={inspectedHotspot}
+							onChangeRepoPath={setRepoPath}
+							onSelectPreset={(preset) => {
+								setSelectedPresetId(preset.id);
+								setJdText(preset.jdText);
+							}}
+							onChangeJdText={(text) => {
+								setSelectedPresetId("custom");
+								setJdText(text);
+							}}
+							onSelectHotspot={setInspectedHotspotId}
+							onRunAlignment={() => void handleRunAlignment()}
+							onStartInterview={() => void handleStartInterview()}
+						/>
+					</div>
 				)}
 
 				{activeTab === "cockpit" && (
-					<InterviewRoomView
-						sessions={sessions}
-						activeSession={activeSession}
-						focusedRound={focusedRound}
-						pendingRound={pendingRound}
-						answerInput={answerInput}
-						isStartingSession={isStartingSession}
-						isSubmittingAnswer={isSubmittingAnswer}
-						liveAgentLogs={liveAgentLogs}
-						lastCapturedSpot={lastCapturedSpot}
-						onSelectSession={(id) => void handleSelectSession(id)}
-						onStartNewSession={() => void handleStartInterview()}
-						onChangeAnswer={setAnswerInput}
-						onSubmitAnswer={() => void handleSubmitAnswer()}
-						onOpenBlindSpot={(spot) => {
-							setSelectedSpotId(spot.id);
-							setNotesDraft(spot.userNotes);
-							setActiveTab("vault");
-						}}
-					/>
+					<div className="view-enter">
+						<InterviewRoomView
+							sessions={sessions}
+							activeSession={activeSession}
+							focusedRound={focusedRound}
+							pendingRound={pendingRound}
+							answerInput={answerInput}
+							isStartingSession={isStartingSession}
+							isSubmittingAnswer={isSubmittingAnswer}
+							liveAgentLogs={liveAgentLogs}
+							lastCapturedSpot={lastCapturedSpot}
+							onSelectSession={(id) => void handleSelectSession(id)}
+							onStartNewSession={() => void handleStartInterview()}
+							onChangeAnswer={setAnswerInput}
+							onSubmitAnswer={() => void handleSubmitAnswer()}
+							onOpenBlindSpot={(spot) => {
+								setSelectedSpotId(spot.id);
+								setNotesDraft(spot.userNotes);
+								setActiveTab("vault");
+							}}
+						/>
+					</div>
 				)}
 
 				{activeTab === "vault" && (
-					<BlindSpotVaultView
-						blindSpots={blindSpots}
-						analytics={analytics}
-						statusFilter={vaultStatusFilter}
-						severityFilter={vaultSeverityFilter}
-						searchQuery={vaultSearch}
-						selectedSpot={selectedBlindSpot}
-						notesDraft={notesDraft}
-						isSaving={isSavingReview}
-						onChangeStatusFilter={setVaultStatusFilter}
-						onChangeSeverityFilter={setVaultSeverityFilter}
-						onChangeSearch={setVaultSearch}
-						onSelectSpot={(spot) => {
-							setSelectedSpotId(spot.id);
-							setNotesDraft(spot.userNotes);
-						}}
-						onChangeNotes={setNotesDraft}
-						onUpdateReview={(spot, patch) => void handleUpdateReview(spot, patch)}
-						onDeleteSpot={(id) => void handleDeleteSpot(id)}
+					<div className="view-enter">
+						<BlindSpotVaultView
+							blindSpots={blindSpots}
+							analytics={analytics}
+							statusFilter={vaultStatusFilter}
+							severityFilter={vaultSeverityFilter}
+							searchQuery={vaultSearch}
+							selectedSpot={selectedBlindSpot}
+							notesDraft={notesDraft}
+							isSaving={isSavingReview}
+							onChangeStatusFilter={setVaultStatusFilter}
+							onChangeSeverityFilter={setVaultSeverityFilter}
+							onChangeSearch={setVaultSearch}
+							onSelectSpot={(spot) => {
+								setSelectedSpotId(spot.id);
+								setNotesDraft(spot.userNotes);
+							}}
+							onChangeNotes={setNotesDraft}
+							onUpdateReview={(spot, patch) => void handleUpdateReview(spot, patch)}
+							onDeleteSpot={(id) => void handleDeleteSpot(id)}
+						/>
+					</div>
+				)}
+
+				{activeTab === "telemetry" && (
+					<TelemetryEvalView
+						telemetry={telemetry}
+						scanReport={scanReport}
+						evalReport={evalReport}
+						isRunningEval={isRunningEval}
+						onRefreshTelemetry={() => void refreshTelemetry()}
+						onRunBenchmark={(offline) => void handleRunBenchmark(offline)}
 					/>
 				)}
 			</main>

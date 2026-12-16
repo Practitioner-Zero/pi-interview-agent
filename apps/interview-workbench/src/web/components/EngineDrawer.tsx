@@ -1,7 +1,8 @@
-// Slide-over right drawer for switching between offline zero-key engine and live @earendil-works/pi-ai LLMs.
+// Slide-over right drawer with live connectivity test & quick provider presets for @earendil-works/pi-ai.
 
 import { useEffect, useState } from "react";
 import type { LlmRuntimeConfig } from "../../types.ts";
+import { testLlmConnectivity } from "../api.ts";
 
 interface EngineDrawerProps {
 	readonly open: boolean;
@@ -62,6 +63,8 @@ export function EngineDrawer(props: EngineDrawerProps) {
 	const [baseUrl, setBaseUrl] = useState("https://api.deepseek.com/v1");
 	const [apiKey, setApiKey] = useState("");
 	const [saving, setSaving] = useState(false);
+	const [testing, setTesting] = useState(false);
+	const [testStatus, setTestStatus] = useState<{ ok: boolean; text: string } | null>(null);
 
 	useEffect(() => {
 		if (props.config && props.open) {
@@ -69,10 +72,37 @@ export function EngineDrawer(props: EngineDrawerProps) {
 			setProvider(props.config.provider);
 			setModelId(props.config.modelId === "pi-ast-griller-v1" ? "deepseek-chat" : props.config.modelId);
 			setBaseUrl(props.config.baseUrl);
+			setTestStatus(null);
 		}
 	}, [props.config, props.open]);
 
 	if (!props.open) return null;
+
+	async function handleTestConnection(): Promise<void> {
+		setTesting(true);
+		setTestStatus(null);
+		try {
+			const res = await testLlmConnectivity({
+				provider,
+				baseUrl,
+				modelId,
+				apiKey: apiKey.trim() || undefined,
+			});
+			if (res.ok) {
+				const modelHint =
+					res.availableModels && res.availableModels.length > 0
+						? ` · 可用模型: ${res.availableModels.slice(0, 3).join(", ")}`
+						: "";
+				setTestStatus({ ok: true, text: `连通成功 (${res.latencyMs}ms)${modelHint}` });
+			} else {
+				setTestStatus({ ok: false, text: `连接失败 (${res.latencyMs}ms): ${res.error ?? "未知错误"}` });
+			}
+		} catch (err) {
+			setTestStatus({ ok: false, text: err instanceof Error ? err.message : String(err) });
+		} finally {
+			setTesting(false);
+		}
+	}
 
 	async function handleSubmit(): Promise<void> {
 		setSaving(true);
@@ -96,10 +126,10 @@ export function EngineDrawer(props: EngineDrawerProps) {
 				<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
 					<div>
 						<h3 id="engine-drawer-heading" className="section-title">
-							面试官推理引擎设置
+							面试官推理引擎配置
 						</h3>
 						<p className="field-hint" style={{ margin: "4px 0 0" }}>
-							支持零配置离线模式与 @earendil-works/pi-ai 在线大模型实时切换
+							支持零 Key 离线模式与 @earendil-works/pi-ai 在线大模型实时切换
 						</p>
 					</div>
 					<button type="button" className="btn btn-ghost btn-sm" onClick={props.onClose}>
@@ -127,15 +157,15 @@ export function EngineDrawer(props: EngineDrawerProps) {
 					</div>
 					<span className="field-hint">
 						{mode === "ast-deterministic"
-							? "不消耗 Token，基于源码控制流特征与规则进行快速演练与体验。"
-							: "接入真实大模型自主翻看源码、理解复杂语义并开展高自由度连环追问。"}
+							? "零 Token 消耗，基于 TS7 AST 与规则快速演练。"
+							: "接入在线大模型自主调用源码/Git/调用图工具开展深度语义追问。"}
 					</span>
 				</div>
 
 				{mode === "pi-ai-llm" && (
 					<>
 						<div className="field">
-							<span className="field-label">快速填入常用模型提供商</span>
+							<span className="field-label">快捷提供商预设</span>
 							<div className="repo-pills">
 								{PROVIDER_PRESETS.map((preset) => (
 									<button
@@ -156,7 +186,7 @@ export function EngineDrawer(props: EngineDrawerProps) {
 
 						<div className="field">
 							<label className="field-label" htmlFor="drawer-provider">
-								接口协议
+								协议类型
 							</label>
 							<select
 								id="drawer-provider"
@@ -164,22 +194,10 @@ export function EngineDrawer(props: EngineDrawerProps) {
 								value={provider}
 								onChange={(e) => setProvider(e.target.value as "openai-compatible" | "anthropic" | "google")}
 							>
-								<option value="openai-compatible">OpenAI / DeepSeek / 任意 OpenAI 兼容中转</option>
+								<option value="openai-compatible">OpenAI / DeepSeek / 任意 OpenAI 兼容接口</option>
 								<option value="anthropic">Anthropic Messages API</option>
 								<option value="google">Google Gemini API</option>
 							</select>
-						</div>
-
-						<div className="field">
-							<label className="field-label" htmlFor="drawer-model">
-								模型名称 (Model ID)
-							</label>
-							<input
-								id="drawer-model"
-								className="input mono"
-								value={modelId}
-								onChange={(e) => setModelId(e.target.value)}
-							/>
 						</div>
 
 						<div className="field">
@@ -195,8 +213,20 @@ export function EngineDrawer(props: EngineDrawerProps) {
 						</div>
 
 						<div className="field">
+							<label className="field-label" htmlFor="drawer-model">
+								模型名称 (Model ID)
+							</label>
+							<input
+								id="drawer-model"
+								className="input mono"
+								value={modelId}
+								onChange={(e) => setModelId(e.target.value)}
+							/>
+						</div>
+
+						<div className="field">
 							<label className="field-label" htmlFor="drawer-apikey">
-								API Key {props.config?.hasApiKey ? "（当前进程已配置，留空则保持不变）" : ""}
+								API Key {props.config?.hasApiKey ? "（当前进程已配置，留空保持不变）" : ""}
 							</label>
 							<input
 								id="drawer-apikey"
@@ -206,7 +236,28 @@ export function EngineDrawer(props: EngineDrawerProps) {
 								value={apiKey}
 								onChange={(e) => setApiKey(e.target.value)}
 							/>
-							<span className="field-hint">Key 仅保存在当前本地 Node 服务内存中，不会写入磁盘或 Git 仓库。</span>
+							<span className="field-hint">Key 仅保存在当前本地进程内存，绝不落盘或提交 Git。</span>
+						</div>
+
+						<div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+							<button
+								type="button"
+								className="btn btn-sm"
+								disabled={testing || !baseUrl.trim()}
+								onClick={() => void handleTestConnection()}
+							>
+								{testing ? "正在测试连通性..." : "测试 API 连通性"}
+							</button>
+							{testStatus && (
+								<span
+									style={{
+										fontSize: 12,
+										color: testStatus.ok ? "var(--emerald)" : "var(--crimson)",
+									}}
+								>
+									{testStatus.text}
+								</span>
+							)}
 						</div>
 					</>
 				)}
@@ -216,7 +267,7 @@ export function EngineDrawer(props: EngineDrawerProps) {
 						取消
 					</button>
 					<button type="button" className="btn btn-primary" disabled={saving} onClick={() => void handleSubmit()}>
-						{saving ? "正在应用..." : "保存并生效"}
+						{saving ? "保存中..." : "保存并生效"}
 					</button>
 				</div>
 			</div>

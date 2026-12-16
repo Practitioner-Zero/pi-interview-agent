@@ -573,6 +573,11 @@ export class BlindSpotStore {
 		return Number(res.changes) > 0;
 	}
 
+	deleteSession(id: string): boolean {
+		const res = this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(id);
+		return Number(res.changes) > 0;
+	}
+
 	getBlindSpotAnalytics(): BlindSpotAnalytics {
 		const all = this.listBlindSpots();
 		const nowIso = new Date().toISOString();

@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BlindSpotStore } from "./blindspot-store.ts";
+import { runInterviewBenchmark } from "./eval-benchmark.ts";
 import { type GrillStreamProgressEvent, InterviewGrillerService } from "./griller-agent.ts";
 import { alignJdWithRepo, BUILTIN_JD_PRESETS } from "./jd-aligner.ts";
 import { readRepoLineWindow, scanRepository } from "./repo-scanner.ts";
@@ -150,6 +151,78 @@ export async function startWorkbenchServer(options: {
 				return;
 			}
 
+			if (req.method === "POST" && pathname === "/api/config/test") {
+				const body = await readJsonBody<{
+					provider?: "openai-compatible" | "anthropic" | "google";
+					baseUrl?: string;
+					modelId?: string;
+					apiKey?: string;
+				}>(req);
+				const baseUrl = (body.baseUrl ?? "").trim().replace(/\/+$/, "");
+				const apiKey = (body.apiKey ?? "").trim();
+				const provider = body.provider ?? "openai-compatible";
+				if (!baseUrl) {
+					sendJson(res, 400, { ok: false, error: "API Base URL 不能为空" });
+					return;
+				}
+				const started = Date.now();
+				try {
+					const probeUrl =
+						provider === "openai-compatible"
+							? `${baseUrl}/models`
+							: provider === "google"
+								? `${baseUrl}/models?key=${encodeURIComponent(apiKey)}`
+								: `${baseUrl}/v1/models`;
+					const headers: Record<string, string> = {};
+					if (provider === "anthropic" && apiKey) {
+						headers["x-api-key"] = apiKey;
+						headers["anthropic-version"] = "2023-06-01";
+					} else if (provider === "openai-compatible" && apiKey) {
+						headers.Authorization = `Bearer ${apiKey}`;
+					}
+					const probeRes = await fetch(probeUrl, {
+						method: "GET",
+						headers,
+						signal: AbortSignal.timeout(8000),
+					});
+					const latencyMs = Date.now() - started;
+					if (!probeRes.ok) {
+						sendJson(res, 200, {
+							ok: false,
+							latencyMs,
+							error: `HTTP ${probeRes.status} ${probeRes.statusText}`,
+						});
+						return;
+					}
+					const json = (await probeRes.json().catch(() => ({}))) as { data?: { id?: string }[] };
+					const models = Array.isArray(json.data)
+						? json.data.map((m) => m.id).filter((id): id is string => typeof id === "string")
+						: [];
+					sendJson(res, 200, {
+						ok: true,
+						latencyMs,
+						availableModels: models.slice(0, 12),
+					});
+				} catch (err) {
+					sendJson(res, 200, {
+						ok: false,
+						latencyMs: Date.now() - started,
+						error: err instanceof Error ? err.message : String(err),
+					});
+				}
+				return;
+			}
+
+			if (req.method === "POST" && pathname === "/api/eval") {
+				const body = await readJsonBody<{ repoPath?: string; forceOffline?: boolean }>(req);
+				const report = await runInterviewBenchmark({
+					targetRepo: body.repoPath?.trim() || appDir,
+					forceOffline: body.forceOffline ?? true,
+				});
+				sendJson(res, 200, { report });
+				return;
+			}
+
 			if (req.method === "GET" && pathname === "/api/presets") {
 				sendJson(res, 200, {
 					defaultRepoPath: repoRootDir,
@@ -220,6 +293,12 @@ export async function startWorkbenchServer(options: {
 					return;
 				}
 				sendJson(res, 200, { session: detail });
+				return;
+			}
+
+			if (req.method === "DELETE" && sessionDetailMatch?.[1]) {
+				const deleted = store.deleteSession(sessionDetailMatch[1]);
+				sendJson(res, 200, { deleted });
 				return;
 			}
 

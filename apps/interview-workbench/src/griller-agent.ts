@@ -416,17 +416,19 @@ export class InterviewGrillerService {
 		afterToolCall: (context: AfterToolCallContext) => Promise<AfterToolCallResult | undefined>;
 		transformContext: (messages: AgentMessage[]) => Promise<AgentMessage[]>;
 	} {
-		const maxCalls = options.maxToolCallsPerRun ?? 8;
-		let callCount = 0;
+		const maxCalls = options.maxToolCallsPerRun ?? 12;
+		let readCallCount = 0;
 
 		const beforeToolCall = async (context: BeforeToolCallContext): Promise<BeforeToolCallResult | undefined> => {
-			callCount += 1;
-			if (callCount > maxCalls) {
-				this.telemetry.recordToolBlocked("tool_budget_exceeded");
-				return {
-					block: true,
-					reason: `Harness beforeToolCall guard: exceeded per-run tool budget (${maxCalls})`,
-				};
+			if (context.toolCall.name !== "persist_blind_spot") {
+				readCallCount += 1;
+				if (readCallCount > maxCalls) {
+					this.telemetry.recordToolBlocked("tool_budget_exceeded");
+					return {
+						block: true,
+						reason: `Harness beforeToolCall guard: exceeded per-run read tool budget (${maxCalls})`,
+					};
+				}
 			}
 			const argsObj =
 				context.args && typeof context.args === "object" ? (context.args as Record<string, unknown>) : undefined;
