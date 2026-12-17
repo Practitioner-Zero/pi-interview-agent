@@ -910,11 +910,11 @@ export class InterviewGrillerService {
 
 		const useLiveLlm = this.llmSettings.mode === "pi-ai-llm" && this.llmSettings.apiKey.length > 0;
 		const tools = this.createRepoInspectionTools(params.repoPath, toolTraces, h);
-		const hooks = this.createHarnessHooks({ maxToolCallsPerRun: 8 });
+		const hooks = this.createHarnessHooks({ maxToolCallsPerRun: useLiveLlm ? 2 : 6 });
 
 		const systemPrompt = [
 			`你是一位以严苛、精准著称的极客架构师面试官，正在面试「${params.roleTitle}」候选人。`,
-			`绝对禁止出脱离代码的八股文泛化题！你必须先调用 read_repo_lines、inspect_file_git_log 与 inspect_call_graph 核查候选人真实代码行及跨文件调用链，再输出 JSON：`,
+			`绝对禁止出脱离代码的八股文泛化题！源码切片与调用图已在下方给出，如无需再读其他文件请直接基于给定代码行输出 JSON（如需核查额外文件最多调用 1-2 次工具）：`,
 			`{"question": "锚定具体文件路径、行号与变量/函数名的犀利追问（中文）", "intent": "考察意图（一句话）"}`,
 		].join("\n");
 
@@ -940,9 +940,27 @@ export class InterviewGrillerService {
 						? `二轮追问深挖（候选人上一轮回答：${params.previousRound?.userAnswer ?? ""}，请揪住其未讲清的并发/异常/调用链漏洞追问）`
 						: `三轮极限施压（基于上一轮回答：${params.previousRound?.userAnswer ?? ""}，注入高并发/下游超时/内存暴涨极端故障要求给出精确到行的改造方案）`;
 
-			await agent.prompt(
-				`目标拷打热点: ${h.filePath} (L${h.startLine}-L${h.endLine}), 符号: ${h.symbolName}, 阶段: ${stageDesc}。请先调用工具核查源码与 Git 记录，然后严格以 JSON 返回 question 和 intent。`,
-			);
+			const callersLine =
+				h.callers.length > 0
+					? h.callers.slice(0, 4).map((c) => `${c.filePath}:L${c.line}(${c.symbolName})`).join(", ")
+					: "无";
+			const calleesLine =
+				h.callees.length > 0
+					? h.callees.slice(0, 4).map((c) => `${c.filePath}(${c.symbolName})`).join(", ")
+					: "无";
+			const commitLine = h.lastCommit
+				? `${h.lastCommit.shortSha} | ${h.lastCommit.date} | ${h.lastCommit.author} | ${h.lastCommit.subject}`
+				: "无";
+
+			const promptText = [
+				`目标拷打热点: ${h.filePath} (L${h.startLine}-L${h.endLine}), 符号: ${h.symbolName}, 阶段: ${stageDesc}`,
+				`Git 最近提交: ${commitLine}`,
+				`AST 调用图: fan-in=${h.fanIn} [${callersLine}] | fan-out=${h.fanOut} [${calleesLine}]`,
+				`真实源码切片:\n${h.snippet}`,
+				`请严格以 JSON 返回 question 和 intent。`,
+			].join("\n\n");
+
+			await runWithTimeout(agent, () => agent.prompt(promptText), 45_000);
 		} finally {
 			unsub();
 		}
@@ -1104,11 +1122,11 @@ export class InterviewGrillerService {
 
 		const useLiveLlm = this.llmSettings.mode === "pi-ai-llm" && this.llmSettings.apiKey.length > 0;
 		const tools = this.createRepoInspectionTools(params.session.repoPath, toolTraces, h, [persistBlindSpotTool]);
-		const hooks = this.createHarnessHooks({ maxToolCallsPerRun: 8 });
+		const hooks = this.createHarnessHooks({ maxToolCallsPerRun: useLiveLlm ? 3 : 6 });
 		let finishTurnRetried = false;
 
 		const evalSystemPrompt = [
-			`你是严苛但公正的源码级技术面试官。请对照候选人仓库源码（必要时调用 read_repo_lines 核实）评估候选人回答。`,
+			`你是严苛但公正的源码级技术面试官。下方已提供核心源码切片，请直接对照源码评估候选人回答（仅在确需查其他文件时最多调用 1-2 次读工具）。`,
 			`若总分 < 76 或边界分析存在明显盲区，必须调用 persist_blind_spot 工具将盲区持久化入库！`,
 			`最后严格输出 JSON：`,
 			`{"score": 0-100, "dimensions": {"accuracy": 0-100, "boundary": 0-100, "tradeoff": 0-100, "clarity": 0-100}, "critique": "一针见血的技术点评", "referencePoints": ["要点1", "要点2", "要点3"]}`,
@@ -1146,14 +1164,14 @@ export class InterviewGrillerService {
 
 		const unsub = this.bindProgressListener(agent, params.onProgress);
 		try {
-			await agent.prompt(
-				[
-					`源码锚点: ${h.filePath}:L${h.startLine}-L${h.endLine} (${h.symbolName})`,
-					`面试问题:\n${params.round.question}`,
-					`候选人回答:\n${params.answer}`,
-					`请评估并在暴露短板时调用 persist_blind_spot，随后返回 JSON 评分结果。`,
-				].join("\n\n"),
-			);
+			const evalPrompt = [
+				`源码锚点: ${h.filePath}:L${h.startLine}-L${h.endLine} (${h.symbolName})`,
+				`真实源码切片:\n${params.round.codeSnippet}`,
+				`面试问题:\n${params.round.question}`,
+				`候选人回答:\n${params.answer}`,
+				`请评估并在暴露短板时调用 persist_blind_spot，随后返回 JSON 评分结果。`,
+			].join("\n\n");
+			await runWithTimeout(agent, () => agent.prompt(evalPrompt), 55_000);
 		} finally {
 			unsub();
 		}
@@ -1244,4 +1262,21 @@ export class InterviewGrillerService {
 
 function traceCollectorPush(list: AgentToolTrace[], item: AgentToolTrace): void {
 	list.push(item);
+}
+
+async function runWithTimeout(agent: Agent, run: () => Promise<void>, timeoutMs: number): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			run(),
+			new Promise<void>((resolveTimeout) => {
+				timer = setTimeout(() => {
+					void agent.abort();
+					resolveTimeout();
+				}, timeoutMs);
+			}),
+		]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
 }
