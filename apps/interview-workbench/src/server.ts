@@ -66,25 +66,87 @@ function writeSseEvent(res: ServerResponse, event: string, data: unknown): void 
 	res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+function listWindowsDrives(): string[] {
+	if (process.platform !== "win32") return ["/"];
+	const drives: string[] = [];
+	for (const letter of "CDEFGHIJKLMNOPQRSTUVWXYZ") {
+		const root = `${letter}:\\`;
+		try {
+			if (existsSync(root)) drives.push(root);
+		} catch {
+			// Skip inaccessible drive letters.
+		}
+	}
+	return drives.length > 0 ? drives : ["C:\\"];
+}
+
+function browseLocalDirectory(requestedDir?: string): {
+	currentPath: string;
+	parentPath: string | null;
+	drives: string[];
+	entries: { name: string; path: string; isGitRepo: boolean; hasPackageJson: boolean }[];
+} {
+	const currentPath = requestedDir && existsSync(requestedDir) ? resolve(requestedDir) : resolve(repoRootDir, "..");
+	const parentCandidate = dirname(currentPath);
+	const parentPath = parentCandidate !== currentPath ? parentCandidate : null;
+	const entries: { name: string; path: string; isGitRepo: boolean; hasPackageJson: boolean }[] = [];
+
+	try {
+		const dirEntries = readdirSync(currentPath, { withFileTypes: true });
+		for (const entry of dirEntries) {
+			if (!entry.isDirectory()) continue;
+			if (entry.name === "node_modules" || entry.name === "$RECYCLE.BIN" || entry.name === "System Volume Information") {
+				continue;
+			}
+			const fullPath = join(currentPath, entry.name);
+			let isGitRepo = false;
+			let hasPackageJson = false;
+			try {
+				isGitRepo = existsSync(join(fullPath, ".git"));
+				hasPackageJson = existsSync(join(fullPath, "package.json"));
+			} catch {
+				// Ignore permission errors on protected OS folders.
+			}
+			entries.push({ name: entry.name, path: fullPath, isGitRepo, hasPackageJson });
+		}
+	} catch {
+		// Return empty entries if directory is unreadable.
+	}
+
+	entries.sort((a, b) => Number(b.isGitRepo) - Number(a.isGitRepo) || a.name.localeCompare(b.name));
+	return {
+		currentPath,
+		parentPath,
+		drives: listWindowsDrives(),
+		entries: entries.slice(0, 120),
+	};
+}
+
 function openNativeFolderDialog(initialDir?: string): Promise<{ canceled: boolean; path?: string }> {
 	return new Promise((resolveDialog, rejectDialog) => {
 		const startPath = initialDir && existsSync(initialDir) ? resolve(initialDir) : repoRootDir;
 
 		if (process.platform === "win32") {
 			const escaped = startPath.replace(/'/g, "''");
+			// Compatible with Windows PowerShell 5.1 (.NET 4.8) — avoids .NET Core-only UseDescriptionForTitle
 			const script = [
 				"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
 				"Add-Type -AssemblyName System.Windows.Forms",
 				"$owner = New-Object System.Windows.Forms.Form",
 				"$owner.TopMost = $true",
+				"$owner.StartPosition = 'CenterScreen'",
+				"$owner.Opacity = 0",
+				"$owner.ShowInTaskbar = $false",
+				"$owner.Show()",
+				"$owner.Activate()",
 				"$dlg = New-Object System.Windows.Forms.FolderBrowserDialog",
 				"$dlg.Description = '选择本地代码仓库文件夹'",
-				"$dlg.UseDescriptionForTitle = $true",
 				"$dlg.ShowNewFolderButton = $false",
 				`$dlg.SelectedPath = '${escaped}'`,
 				"if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {",
 				"  [Console]::Write($dlg.SelectedPath)",
 				"}",
+				"$owner.Close()",
 				"$owner.Dispose()",
 			].join("; ");
 
@@ -304,12 +366,49 @@ export async function startWorkbenchServer(options: {
 			}
 
 			if (req.method === "GET" && pathname === "/api/presets") {
+				const customJds = store.listCustomJdPresets();
 				sendJson(res, 200, {
 					defaultRepoPath: repoRootDir,
 					repoSuggestions: discoverSiblingRepos(),
-					jdPresets: BUILTIN_JD_PRESETS,
+					jdPresets: [...customJds, ...BUILTIN_JD_PRESETS],
 					runtime: griller.getRuntimeConfig(),
 				});
+				return;
+			}
+
+			if (req.method === "POST" && pathname === "/api/jd-presets") {
+				const body = await readJsonBody<{
+					title?: string;
+					companyStyle?: string;
+					level?: string;
+					jdText?: string;
+				}>(req);
+				const created = store.createCustomJdPreset({
+					title: body.title ?? "",
+					companyStyle: body.companyStyle,
+					level: body.level,
+					jdText: body.jdText ?? "",
+				});
+				sendJson(res, 201, {
+					preset: created,
+					jdPresets: [...store.listCustomJdPresets(), ...BUILTIN_JD_PRESETS],
+				});
+				return;
+			}
+
+			const jdDeleteMatch = /^\/api\/jd-presets\/([A-Za-z0-9-]+)$/.exec(pathname);
+			if (req.method === "DELETE" && jdDeleteMatch?.[1]) {
+				const deleted = store.deleteCustomJdPreset(jdDeleteMatch[1]);
+				sendJson(res, 200, {
+					deleted,
+					jdPresets: [...store.listCustomJdPresets(), ...BUILTIN_JD_PRESETS],
+				});
+				return;
+			}
+
+			if (req.method === "GET" && pathname === "/api/fs/list") {
+				const dir = parsedUrl.searchParams.get("dir") ?? undefined;
+				sendJson(res, 200, browseLocalDirectory(dir));
 				return;
 			}
 

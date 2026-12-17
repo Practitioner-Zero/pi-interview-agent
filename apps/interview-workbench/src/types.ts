@@ -189,6 +189,7 @@ export interface JdPreset {
 	readonly companyStyle: string;
 	readonly level: string;
 	readonly jdText: string;
+	readonly isCustom?: boolean;
 }
 
 export interface JdAlignmentReport {

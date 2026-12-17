@@ -16,6 +16,7 @@ import type {
 	InterviewSessionDetail,
 	InterviewSessionSummary,
 	JdAlignmentReport,
+	JdPreset,
 	MasteryStatus,
 	RepoScanReport,
 } from "./types.ts";
@@ -259,6 +260,15 @@ export class BlindSpotStore {
 				next_review_at TEXT NOT NULL,
 				created_at TEXT NOT NULL,
 				updated_at TEXT NOT NULL
+			);
+
+			CREATE TABLE IF NOT EXISTS jd_presets (
+				id TEXT PRIMARY KEY,
+				title TEXT NOT NULL,
+				company_style TEXT NOT NULL DEFAULT '',
+				level TEXT NOT NULL DEFAULT 'Senior',
+				jd_text TEXT NOT NULL,
+				created_at TEXT NOT NULL
 			);
 
 			CREATE INDEX IF NOT EXISTS idx_rounds_session ON rounds(session_id, round_index);
@@ -575,6 +585,53 @@ export class BlindSpotStore {
 
 	deleteSession(id: string): boolean {
 		const res = this.db.prepare(`DELETE FROM sessions WHERE id = ?`).run(id);
+		return Number(res.changes) > 0;
+	}
+
+	listCustomJdPresets(): JdPreset[] {
+		const rows = this.db
+			.prepare(`SELECT id, title, company_style, level, jd_text FROM jd_presets ORDER BY created_at DESC`)
+			.all() as unknown as {
+			id: string;
+			title: string;
+			company_style: string;
+			level: string;
+			jd_text: string;
+		}[];
+		return rows.map((row) => ({
+			id: row.id,
+			title: row.title,
+			companyStyle: row.company_style,
+			level: row.level,
+			jdText: row.jd_text,
+			isCustom: true,
+		}));
+	}
+
+	createCustomJdPreset(input: {
+		title: string;
+		companyStyle?: string;
+		level?: string;
+		jdText: string;
+	}): JdPreset {
+		const id = `custom-${randomUUID().slice(0, 8)}`;
+		const title = input.title.trim();
+		const companyStyle = (input.companyStyle ?? "自定义目标团队").trim() || "自定义目标团队";
+		const level = (input.level ?? "Senior / 资深").trim() || "Senior / 资深";
+		const jdText = input.jdText.trim();
+		if (!title) throw new Error("岗位名称不能为空");
+		if (!jdText) throw new Error("岗位 JD 内容不能为空");
+		const now = new Date().toISOString();
+		this.db
+			.prepare(
+				`INSERT INTO jd_presets (id, title, company_style, level, jd_text, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			)
+			.run(id, title, companyStyle, level, jdText, now);
+		return { id, title, companyStyle, level, jdText, isCustom: true };
+	}
+
+	deleteCustomJdPreset(id: string): boolean {
+		const res = this.db.prepare(`DELETE FROM jd_presets WHERE id = ?`).run(id);
 		return Number(res.changes) > 0;
 	}
 

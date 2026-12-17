@@ -2,8 +2,8 @@
 
 import { useState } from "react";
 import type { CodeHotspot, JdAlignmentReport, JdPreset, RepoScanReport } from "../../types.ts";
-import { pickLocalDirectory } from "../api.ts";
 import { CodeStage } from "./CodeStage.tsx";
+import { FolderBrowserModal } from "./FolderBrowserModal.tsx";
 import { IconFolderOpen } from "./Icons.tsx";
 import { ScoreRing } from "./RadarScoreRing.tsx";
 
@@ -21,6 +21,8 @@ interface OverviewSetupViewProps {
 	readonly onChangeRepoPath: (path: string) => void;
 	readonly onSelectPreset: (preset: JdPreset) => void;
 	readonly onChangeJdText: (text: string) => void;
+	readonly onCreateCustomJd: (payload: { title: string; companyStyle: string; jdText: string }) => Promise<void>;
+	readonly onDeleteCustomJd: (id: string) => Promise<void>;
 	readonly onSelectHotspot: (id: string) => void;
 	readonly onRunAlignment: () => void;
 	readonly onStartInterview: () => void;
@@ -28,21 +30,34 @@ interface OverviewSetupViewProps {
 
 export function OverviewSetupView(props: OverviewSetupViewProps) {
 	const [showCustomJd, setShowCustomJd] = useState(false);
-	const [isPickingDir, setIsPickingDir] = useState(false);
+	const [showCreateJd, setShowCreateJd] = useState(false);
+	const [folderModalOpen, setFolderModalOpen] = useState(false);
+	const [newJdTitle, setNewJdTitle] = useState("");
+	const [newJdStyle, setNewJdStyle] = useState("自定义岗位");
+	const [newJdContent, setNewJdContent] = useState("");
+	const [isSavingJd, setIsSavingJd] = useState(false);
 
 	const repoFolderName = props.repoPath.trim()
 		? (props.repoPath.trim().split(/[\\/]/).filter(Boolean).pop() ?? props.repoPath)
 		: "未选择本地代码仓库";
 
-	async function handleBrowseFolder(): Promise<void> {
-		setIsPickingDir(true);
+	const currentPreset = props.jdPresets.find((p) => p.id === props.selectedPresetId) ?? null;
+
+	async function handleSaveNewJd(): Promise<void> {
+		if (!newJdTitle.trim() || !newJdContent.trim()) return;
+		setIsSavingJd(true);
 		try {
-			const result = await pickLocalDirectory(props.repoPath || undefined);
-			if (!result.canceled && result.path) {
-				props.onChangeRepoPath(result.path);
-			}
+			await props.onCreateCustomJd({
+				title: newJdTitle.trim(),
+				companyStyle: newJdStyle.trim() || "自定义岗位",
+				jdText: newJdContent.trim(),
+			});
+			setNewJdTitle("");
+			setNewJdStyle("自定义岗位");
+			setNewJdContent("");
+			setShowCreateJd(false);
 		} finally {
-			setIsPickingDir(false);
+			setIsSavingJd(false);
 		}
 	}
 
@@ -54,7 +69,12 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 					<div className="field">
 						<span className="field-label">目标代码仓库</span>
 						<div className="folder-picker-bar">
-							<div className="folder-picker-info" title={props.repoPath || "点击右侧选择本地代码仓库文件夹"}>
+							<div
+								className="folder-picker-info"
+								title={props.repoPath || "点击右侧选择本地代码仓库文件夹"}
+								style={{ cursor: "pointer" }}
+								onClick={() => setFolderModalOpen(true)}
+							>
 								<IconFolderOpen size={16} className="folder-picker-icon" />
 								<div style={{ minWidth: 0 }}>
 									<div className="folder-picker-name">{repoFolderName}</div>
@@ -63,13 +83,8 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 									</div>
 								</div>
 							</div>
-							<button
-								type="button"
-								className="btn btn-sm"
-								disabled={isPickingDir}
-								onClick={() => void handleBrowseFolder()}
-							>
-								{isPickingDir ? "等待选择..." : "选择文件夹"}
+							<button type="button" className="btn btn-sm" onClick={() => setFolderModalOpen(true)}>
+								选择文件夹
 							</button>
 						</div>
 					</div>
@@ -78,10 +93,11 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 						<label className="field-label" htmlFor="studio-jd-select">
 							对标招聘岗位 JD
 						</label>
-						<div style={{ display: "flex", gap: 8 }}>
+						<div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
 							<select
 								id="studio-jd-select"
 								className="select"
+								style={{ flex: "1 1 210px" }}
 								value={props.selectedPresetId}
 								onChange={(e) => {
 									const found = props.jdPresets.find((p) => p.id === e.target.value);
@@ -90,19 +106,43 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 							>
 								{props.jdPresets.map((p) => (
 									<option key={p.id} value={p.id}>
-										{p.title}
+										{p.isCustom ? `[自定义] ${p.title}` : p.title}
 									</option>
 								))}
-								{props.selectedPresetId === "custom" && <option value="custom">自定义粘贴的岗位 JD</option>}
+								{props.selectedPresetId === "custom" && <option value="custom">临时编辑的岗位 JD</option>}
 							</select>
 							<button
 								type="button"
 								className="btn"
-								onClick={() => setShowCustomJd((v) => !v)}
+								onClick={() => {
+									setShowCreateJd((v) => !v);
+									setShowCustomJd(false);
+								}}
+								aria-expanded={showCreateJd}
+							>
+								{showCreateJd ? "取消新增" : "+ 新增岗位"}
+							</button>
+							<button
+								type="button"
+								className="btn"
+								onClick={() => {
+									setShowCustomJd((v) => !v);
+									setShowCreateJd(false);
+								}}
 								aria-expanded={showCustomJd}
 							>
-								{showCustomJd ? "收起 JD" : "编辑 / 粘贴 JD"}
+								{showCustomJd ? "收起 JD" : "编辑 JD"}
 							</button>
+							{currentPreset?.isCustom && (
+								<button
+									type="button"
+									className="btn btn-ghost"
+									title="删除该自定义岗位"
+									onClick={() => void props.onDeleteCustomJd(currentPreset.id)}
+								>
+									删除
+								</button>
+							)}
 						</div>
 					</div>
 
@@ -144,10 +184,67 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 					</div>
 				)}
 
+				{showCreateJd && (
+					<div className="jd-drawer-box">
+						<div className="jd-create-grid">
+							<div className="field">
+								<label className="field-label" htmlFor="new-jd-title">
+									新增岗位名称 *
+								</label>
+								<input
+									id="new-jd-title"
+									type="text"
+									className="input"
+									placeholder="例如：Java 高并发后端开发工程师 (P6+)"
+									value={newJdTitle}
+									onChange={(e) => setNewJdTitle(e.target.value)}
+								/>
+							</div>
+							<div className="field">
+								<label className="field-label" htmlFor="new-jd-style">
+									职级 / 公司风格（选填）
+								</label>
+								<input
+									id="new-jd-style"
+									type="text"
+									className="input"
+									placeholder="例如：字节 / 阿里 / 创业团队"
+									value={newJdStyle}
+									onChange={(e) => setNewJdStyle(e.target.value)}
+								/>
+							</div>
+						</div>
+						<label className="field-label" htmlFor="new-jd-content">
+							完整岗位 JD 内容（保存到 SQLite 岗位库，下次打开自动保留） *
+						</label>
+						<textarea
+							id="new-jd-content"
+							className="textarea"
+							rows={6}
+							placeholder="粘贴该岗位的岗位职责与任职要求..."
+							value={newJdContent}
+							onChange={(e) => setNewJdContent(e.target.value)}
+						/>
+						<div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 10 }}>
+							<button type="button" className="btn" onClick={() => setShowCreateJd(false)}>
+								取消
+							</button>
+							<button
+								type="button"
+								className="btn btn-primary"
+								disabled={isSavingJd || !newJdTitle.trim() || !newJdContent.trim()}
+								onClick={() => void handleSaveNewJd()}
+							>
+								{isSavingJd ? "保存中..." : "保存到岗位库并选中"}
+							</button>
+						</div>
+					</div>
+				)}
+
 				{showCustomJd && (
 					<div className="jd-drawer-box">
 						<label className="field-label" htmlFor="studio-jd-textarea">
-							粘贴目标岗位完整 JD（支持中英文）
+							当前岗位完整 JD（可直接修改用于本次体检与面试）
 						</label>
 						<textarea
 							id="studio-jd-textarea"
@@ -159,6 +256,13 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 					</div>
 				)}
 			</section>
+
+			<FolderBrowserModal
+				open={folderModalOpen}
+				initialPath={props.repoPath}
+				onClose={() => setFolderModalOpen(false)}
+				onSelectPath={(pickedPath) => props.onChangeRepoPath(pickedPath)}
+			/>
 
 			{/* Loading Skeleton */}
 			{props.isScanning && (

@@ -234,6 +234,42 @@ export function pickLocalDirectory(initialDir?: string): Promise<{ canceled: boo
 	});
 }
 
+export interface DirectoryEntry {
+	readonly name: string;
+	readonly path: string;
+	readonly isGitRepo: boolean;
+	readonly hasPackageJson: boolean;
+}
+
+export interface BrowseDirectoryResponse {
+	readonly currentPath: string;
+	readonly parentPath: string | null;
+	readonly drives: readonly string[];
+	readonly entries: readonly DirectoryEntry[];
+}
+
+export function browseLocalDirectoryApi(dir?: string): Promise<BrowseDirectoryResponse> {
+	const qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
+	return requestJson<BrowseDirectoryResponse>(`/api/fs/list${qs}`);
+}
+
+export function createCustomJdPresetApi(payload: {
+	title: string;
+	companyStyle?: string;
+	jdText: string;
+}): Promise<{ preset: JdPreset; jdPresets: readonly JdPreset[] }> {
+	return requestJson<{ preset: JdPreset; jdPresets: readonly JdPreset[] }>("/api/jd-presets", {
+		method: "POST",
+		body: JSON.stringify(payload),
+	});
+}
+
+export function deleteCustomJdPresetApi(id: string): Promise<{ deleted: boolean; jdPresets: readonly JdPreset[] }> {
+	return requestJson<{ deleted: boolean; jdPresets: readonly JdPreset[] }>(`/api/jd-presets/${encodeURIComponent(id)}`, {
+		method: "DELETE",
+	});
+}
+
 export function testLlmConnectivity(payload: {
 	provider: "openai-compatible" | "anthropic" | "google";
 	baseUrl: string;

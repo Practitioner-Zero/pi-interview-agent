@@ -18,7 +18,9 @@ import type {
 } from "../types.ts";
 import {
 	type BenchmarkEvalReport,
+	createCustomJdPresetApi,
 	createGrillSession,
+	deleteCustomJdPresetApi,
 	fetchBlindSpots,
 	fetchPresets,
 	fetchSessionDetail,
@@ -321,6 +323,36 @@ export function App() {
 		setRuntimeConfig(res.config);
 	}
 
+	async function handleCreateCustomJd(payload: {
+		title: string;
+		companyStyle: string;
+		jdText: string;
+	}): Promise<void> {
+		setErrorMsg(null);
+		try {
+			const res = await createCustomJdPresetApi(payload);
+			setJdPresets(res.jdPresets);
+			setSelectedPresetId(res.preset.id);
+			setJdText(res.preset.jdText);
+		} catch (err) {
+			setErrorMsg(err instanceof Error ? err.message : String(err));
+		}
+	}
+
+	async function handleDeleteCustomJd(id: string): Promise<void> {
+		setErrorMsg(null);
+		try {
+			const res = await deleteCustomJdPresetApi(id);
+			setJdPresets(res.jdPresets);
+			if (selectedPresetId === id && res.jdPresets[0]) {
+				setSelectedPresetId(res.jdPresets[0].id);
+				setJdText(res.jdPresets[0].jdText);
+			}
+		} catch (err) {
+			setErrorMsg(err instanceof Error ? err.message : String(err));
+		}
+	}
+
 	async function handleRunBenchmark(forceOffline: boolean): Promise<void> {
 		setErrorMsg(null);
 		setIsRunningEval(true);
@@ -459,6 +491,8 @@ export function App() {
 								setSelectedPresetId("custom");
 								setJdText(text);
 							}}
+							onCreateCustomJd={handleCreateCustomJd}
+							onDeleteCustomJd={handleDeleteCustomJd}
 							onSelectHotspot={setInspectedHotspotId}
 							onRunAlignment={() => void handleRunAlignment()}
 							onStartInterview={() => void handleStartInterview()}

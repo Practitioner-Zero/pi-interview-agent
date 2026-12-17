@@ -188,6 +188,39 @@ describe("Pi Geek Interviewer Workbench", () => {
 		const tel = (await telRes.json()) as { telemetry: { totalSpans: number; roundsEvaluated: number } };
 		expect(tel.telemetry.totalSpans).toBeGreaterThanOrEqual(2);
 		expect(tel.telemetry.roundsEvaluated).toBeGreaterThanOrEqual(1);
+
+		// Local directory browser API
+		const fsRes = await fetch(`${activeServer.url}/api/fs/list?dir=${encodeURIComponent(appRoot)}`);
+		expect(fsRes.status).toBe(200);
+		const fsData = (await fsRes.json()) as { currentPath: string; entries: { name: string }[] };
+		expect(fsData.currentPath).toContain("interview-workbench");
+		expect(fsData.entries.some((e) => e.name === "src")).toBe(true);
+
+		// Custom JD Preset create / list / delete persistence
+		const createJdRes = await fetch(`${activeServer.url}/api/jd-presets`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({
+				title: "Go 分布式存储工程师 (P7)",
+				companyStyle: "云厂商内核团队",
+				jdText: "熟悉 Raft 一致性、高并发锁优化与分布式故障恢复。",
+			}),
+		});
+		expect(createJdRes.status).toBe(201);
+		const createdJd = (await createJdRes.json()) as {
+			preset: { id: string; title: string; isCustom?: boolean };
+			jdPresets: { id: string }[];
+		};
+		expect(createdJd.preset.isCustom).toBe(true);
+		expect(createdJd.jdPresets.some((p) => p.id === createdJd.preset.id)).toBe(true);
+
+		const delJdRes = await fetch(`${activeServer.url}/api/jd-presets/${createdJd.preset.id}`, {
+			method: "DELETE",
+		});
+		expect(delJdRes.status).toBe(200);
+		const delJd = (await delJdRes.json()) as { deleted: boolean; jdPresets: { id: string }[] };
+		expect(delJd.deleted).toBe(true);
+		expect(delJd.jdPresets.some((p) => p.id === createdJd.preset.id)).toBe(false);
 	});
 
 	it("passes all 5 Benchmark/Eval cases (AST CallGraph, 3-tier grading separation, Harness guards & telemetry)", async () => {
