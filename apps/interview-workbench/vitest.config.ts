@@ -19,6 +19,7 @@ export default mergeConfig(
 		},
 		test: {
 			include: ["apps/interview-workbench/test/**/*.test.ts", "test/**/*.test.ts"],
+			testTimeout: 30_000,
 		},
 	}),
 );

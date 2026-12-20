@@ -283,33 +283,47 @@ function evaluateAnswerDeterministically(
 		/取舍|代价|权衡|牺牲|对比|相比|之所以|复杂度|延迟|吞吐|一致性|可维护|扩展|trade[\s-]?off|versus|\bvs\b/i.test(
 			trimmed,
 		);
-	const isEvasive = /不知道|不清楚|忘了|没注意|随便|AI写的|不太熟/i.test(trimmed) || charLen < 24;
+	const isEvasive =
+		/不知道|不清楚|不太清楚|忘了|没注意|没考虑|没仔细考虑|随便|AI写的|不太熟|不熟悉|不了解|没做过|don't know|not sure|\bidk\b/i.test(
+			trimmed,
+		) || charLen < 24;
 
-	let accuracy = isEvasive ? 28 : 50;
-	if (charLen >= 60) accuracy += 12;
-	if (charLen >= 140) accuracy += 8;
-	if (mentionsCodeSymbols) accuracy += 16;
-	if (mentionsMechanism) accuracy += 12;
+	let accuracy = isEvasive ? 26 : 50;
+	if (!isEvasive) {
+		if (charLen >= 60) accuracy += 12;
+		if (charLen >= 140) accuracy += 8;
+		if (mentionsCodeSymbols) accuracy += 16;
+		if (mentionsMechanism) accuracy += 12;
+	} else if (mentionsCodeSymbols && charLen >= 80) {
+		accuracy += 8;
+	}
 
 	let boundary = isEvasive ? 22 : 42;
-	if (mentionsBoundary) boundary += 30;
-	if (/abort|signal|finally|幂等|背压|上限|回滚|隔离/i.test(trimmed)) boundary += 18;
-	if (charLen >= 120) boundary += 6;
+	if (!isEvasive) {
+		if (mentionsBoundary) boundary += 30;
+		if (/abort|signal|finally|幂等|背压|上限|回滚|隔离/i.test(trimmed)) boundary += 18;
+		if (charLen >= 120) boundary += 6;
+	} else if (mentionsBoundary) {
+		// Candidate echoed boundary terms while admitting ignorance — only minimal credit.
+		boundary += 8;
+	}
 
-	let tradeoff = isEvasive ? 25 : 44;
-	if (mentionsTradeoff) tradeoff += 32;
-	if (mentionsMechanism && charLen >= 100) tradeoff += 14;
+	let tradeoff = isEvasive ? 24 : 44;
+	if (!isEvasive) {
+		if (mentionsTradeoff) tradeoff += 32;
+		if (mentionsMechanism && charLen >= 100) tradeoff += 14;
+	}
 
-	let clarity = isEvasive ? 35 : 56;
+	let clarity = isEvasive ? 34 : 56;
 	if (/1\.|2\.|①|②|首先|其次|第一|第二|\n-|\n\d/.test(trimmed)) clarity += 20;
 	if (charLen >= 80 && charLen <= 1200) clarity += 16;
 
 	const clamp = (v: number): number => Math.max(15, Math.min(96, Math.round(v)));
 	const dimensions: AnswerDimensionScores = {
-		accuracy: clamp(accuracy),
-		boundary: clamp(boundary),
-		tradeoff: clamp(tradeoff),
-		clarity: clamp(clarity),
+		accuracy: clamp(isEvasive ? Math.min(accuracy, 42) : accuracy),
+		boundary: clamp(isEvasive ? Math.min(boundary, 38) : boundary),
+		tradeoff: clamp(isEvasive ? Math.min(tradeoff, 40) : tradeoff),
+		clarity: clamp(isEvasive ? Math.min(clarity, 54) : clarity),
 	};
 	const score = Math.round(
 		dimensions.accuracy * 0.32 + dimensions.boundary * 0.3 + dimensions.tradeoff * 0.23 + dimensions.clarity * 0.15,
@@ -426,7 +440,7 @@ export class InterviewGrillerService {
 					this.telemetry.recordToolBlocked("tool_budget_exceeded");
 					return {
 						block: true,
-						reason: `Harness beforeToolCall guard: exceeded per-run read tool budget (${maxCalls})`,
+						reason: `Harness beforeToolCall guard: exceeded per-run read tool budget (${maxCalls}). Stop calling read tools and immediately output your final response.`,
 					};
 				}
 			}
@@ -801,10 +815,12 @@ export class InterviewGrillerService {
 		if (!onProgress) return () => {};
 		return agent.subscribe((event: AgentEvent) => {
 			if (event.type === "tool_execution_start") {
+				const rawArgs = JSON.stringify(event.args);
+				const preview = rawArgs.length > 88 ? `${rawArgs.slice(0, 88)}…` : rawArgs;
 				onProgress({
 					kind: "tool_start",
 					toolName: event.toolName,
-					text: `调用工具 ${event.toolName}(${JSON.stringify(event.args).slice(0, 90)})`,
+					text: `调用工具 ${event.toolName}(${preview})`,
 				});
 			} else if (event.type === "tool_execution_end") {
 				onProgress({
@@ -1121,14 +1137,19 @@ export class InterviewGrillerService {
 		};
 
 		const useLiveLlm = this.llmSettings.mode === "pi-ai-llm" && this.llmSettings.apiKey.length > 0;
-		const tools = this.createRepoInspectionTools(params.session.repoPath, toolTraces, h, [persistBlindSpotTool]);
-		const hooks = this.createHarnessHooks({ maxToolCallsPerRun: useLiveLlm ? 3 : 6 });
+		// For live LLM evaluation, source snippet & callgraph are already pre-injected below;
+		// exposing only persist_blind_spot avoids 50s+ redundant file-read loops.
+		const tools = useLiveLlm
+			? [persistBlindSpotTool]
+			: this.createRepoInspectionTools(params.session.repoPath, toolTraces, h, [persistBlindSpotTool]);
+		const hooks = this.createHarnessHooks({ maxToolCallsPerRun: useLiveLlm ? 1 : 6 });
 		let finishTurnRetried = false;
 
 		const evalSystemPrompt = [
-			`你是严苛但公正的源码级技术面试官。下方已提供核心源码切片，请直接对照源码评估候选人回答（仅在确需查其他文件时最多调用 1-2 次读工具）。`,
+			`你是严苛但公正的源码级技术面试官。目标源码切片与调用链上下文已完整附在下方，请直接对照源码客观评估候选人回答。`,
+			`评分红线：若候选人明确表示“不知道/不清楚/没考虑过”或仅复读术语却给不出代码机制，总分必须给到 50 分以下。`,
 			`若总分 < 76 或边界分析存在明显盲区，必须调用 persist_blind_spot 工具将盲区持久化入库！`,
-			`最后严格输出 JSON：`,
+			`最后严格输出 JSON（不要附带多余解释）：`,
 			`{"score": 0-100, "dimensions": {"accuracy": 0-100, "boundary": 0-100, "tradeoff": 0-100, "clarity": 0-100}, "critique": "一针见血的技术点评", "referencePoints": ["要点1", "要点2", "要点3"]}`,
 		].join("\n");
 
@@ -1164,14 +1185,19 @@ export class InterviewGrillerService {
 
 		const unsub = this.bindProgressListener(agent, params.onProgress);
 		try {
+			const callGraphContext = [
+				`上游调用方 (${h.fanIn}): ${h.callers.slice(0, 5).map((c) => `${c.filePath}:L${c.line} ${c.symbolName}`).join(", ") || "无"}`,
+				`下游被调方 (${h.fanOut}): ${h.callees.slice(0, 5).map((c) => `${c.filePath}:L${c.line} ${c.symbolName}`).join(", ") || "无"}`,
+			].join("\n");
 			const evalPrompt = [
 				`源码锚点: ${h.filePath}:L${h.startLine}-L${h.endLine} (${h.symbolName})`,
+				`AST 调用链:\n${callGraphContext}`,
 				`真实源码切片:\n${params.round.codeSnippet}`,
 				`面试问题:\n${params.round.question}`,
 				`候选人回答:\n${params.answer}`,
-				`请评估并在暴露短板时调用 persist_blind_spot，随后返回 JSON 评分结果。`,
+				`请直接评估（暴露短板时先调用 persist_blind_spot），随后返回 JSON 评分结果。`,
 			].join("\n\n");
-			await runWithTimeout(agent, () => agent.prompt(evalPrompt), 55_000);
+			await runWithTimeout(agent, () => agent.prompt(evalPrompt), 45_000);
 		} finally {
 			unsub();
 		}

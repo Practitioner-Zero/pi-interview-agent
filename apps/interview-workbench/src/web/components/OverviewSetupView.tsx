@@ -41,6 +41,13 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 		? (props.repoPath.trim().split(/[\\/]/).filter(Boolean).pop() ?? props.repoPath)
 		: "未选择本地代码仓库";
 
+	const normalizeComparePath = (p: string): string => p.trim().replace(/[\\/]+/g, "/").replace(/\/$/, "").toLowerCase();
+	const isStaleScan = Boolean(
+		props.scanReport &&
+			props.repoPath.trim() &&
+			normalizeComparePath(props.scanReport.repoPath) !== normalizeComparePath(props.repoPath),
+	);
+
 	const currentPreset = props.jdPresets.find((p) => p.id === props.selectedPresetId) ?? null;
 
 	async function handleSaveNewJd(): Promise<void> {
@@ -293,6 +300,18 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 			{/* Executive Readiness Dashboard */}
 			{!props.isScanning && props.scanReport && props.alignmentReport && (
 				<>
+					{isStaleScan && (
+						<div className="stale-repo-banner" role="status">
+							<span>
+								已切换目标仓库为 <strong className="mono">{repoFolderName}</strong>，下方仍为上一仓库（
+								{props.scanReport.repoName}）的体检报告。
+							</span>
+							<button type="button" className="btn btn-sm btn-primary" onClick={props.onRunAlignment}>
+								立即重新体检
+							</button>
+						</div>
+					)}
+
 					<section className="surface readiness-hero">
 						<ScoreRing score={props.alignmentReport.overallScore} label="JD 匹配度" />
 
@@ -397,6 +416,7 @@ export function OverviewSetupView(props: OverviewSetupViewProps) {
 														key={ev.hotspotId}
 														type="button"
 														className="anchor-link"
+														title={`${ev.filePath}:L${ev.startLine}`}
 														onClick={() => props.onSelectHotspot(ev.hotspotId)}
 													>
 														{ev.filePath}:L{ev.startLine}

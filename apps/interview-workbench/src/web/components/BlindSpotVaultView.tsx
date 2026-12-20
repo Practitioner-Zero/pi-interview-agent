@@ -1,5 +1,6 @@
 // Linear-inspired persistent SQLite blind-spot mastery vault with spaced repetition and Markdown export.
 
+import { useEffect, useState } from "react";
 import type { BlindSpotAnalytics, BlindSpotRecord, BlindSpotSeverity, MasteryStatus } from "../../types.ts";
 import { CodeStage } from "./CodeStage.tsx";
 
@@ -31,6 +32,21 @@ const STATUS_TEXT: Readonly<Record<MasteryStatus, string>> = {
 };
 
 export function BlindSpotVaultView(props: BlindSpotVaultViewProps) {
+	const [savedNotice, setSavedNotice] = useState(false);
+
+	useEffect(() => {
+		setSavedNotice(false);
+	}, [props.selectedSpot?.id]);
+
+	function triggerReviewUpdate(
+		spot: BlindSpotRecord,
+		patch: { masteryStatus?: MasteryStatus; confidenceLevel?: number; userNotes?: string },
+	): void {
+		props.onUpdateReview(spot, patch);
+		setSavedNotice(true);
+		window.setTimeout(() => setSavedNotice(false), 2600);
+	}
+
 	return (
 		<div>
 			{props.analytics && (
@@ -263,12 +279,17 @@ export function BlindSpotVaultView(props: BlindSpotVaultViewProps) {
 									value={props.notesDraft}
 									onChange={(e) => props.onChangeNotes(e.target.value)}
 								/>
-								<div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
+								<div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginTop: 6 }}>
+									{savedNotice && !props.isSaving && (
+										<span className="save-feedback-pill" role="status">
+											✓ 已保存至 SQLite
+										</span>
+									)}
 									<button
 										type="button"
 										className="btn btn-primary btn-sm"
 										disabled={props.isSaving}
-										onClick={() => props.onUpdateReview(props.selectedSpot!, { userNotes: props.notesDraft })}
+										onClick={() => triggerReviewUpdate(props.selectedSpot!, { userNotes: props.notesDraft })}
 									>
 										{props.isSaving ? "保存中..." : "保存笔记"}
 									</button>

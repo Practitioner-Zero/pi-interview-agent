@@ -88,14 +88,15 @@ describe("Pi Geek Interviewer Workbench", () => {
 			expect(session.rounds[0]!.stage).toBe("probe");
 			expect(session.rounds[0]!.toolTraces.length).toBeGreaterThanOrEqual(2);
 
-			// Round 1: Submit a shallow, evasive answer -> should capture a blind spot in SQLite & escalate to follow_up_depth
+			// Round 1: Submit a shallow, evasive answer that echoes buzzwords -> must still score < 50 & capture P0 blind spot
 			const r1Outcome = await griller.submitAnswer({
 				sessionId: session.id,
-				answer: "不太清楚这里的细节，大概就是顺序调用一下函数吧。",
+				answer: "不太清楚并发竞争和异常回滚的细节，没考虑过内存泄漏，大概就是顺序调用一下函数吧。",
 			});
 
-			expect(r1Outcome.evaluatedRound.score).toBeLessThan(65);
+			expect(r1Outcome.evaluatedRound.score).toBeLessThan(50);
 			expect(r1Outcome.createdBlindSpot).not.toBeNull();
+			expect(r1Outcome.createdBlindSpot!.severity).toBe("P0");
 			expect(r1Outcome.nextRound).not.toBeNull();
 			expect(r1Outcome.nextRound!.stage).toBe("follow_up_depth");
 			expect(r1Outcome.nextRound!.filePath).toBe(session.rounds[0]!.filePath);
